@@ -43,6 +43,12 @@ PROT_WaitProcessing
 	CLC
 	RTS
 +
+	; An error code. The AVR puts a page on the lines in two halves, PORTD
+	; and then PORTC 0.3 us later, so the read above can have caught only the
+	; high nibble: $12 read as $10. The code stays for at least 1 ms
+	; (HandleResponse), so a second read, 9 cycles later, has all of it.
+	; SUCCESSFUL ($80) and the codes below $10 change one port only.
+	LDA CARTRIDGE_BANK_VALUE
 	SEC
 	RTS
 
