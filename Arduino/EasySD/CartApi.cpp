@@ -1299,7 +1299,6 @@ void CartApi::HandleStream() {
       // C64 at $8000-$9FFF. Required so the C64's CIA1 ISR can read
       // CARTRIDGE_BANK_VALUE from the chip during streaming.
       cartInterface.EnableCartridge();
-      TIMSK2 = 0; // Disable timer 2 interrupts
       attachInterrupt(digitalPinToInterrupt(IO2), CartApi::DoubleBufferedStreaming, FALLING);
 
      
@@ -1314,7 +1313,6 @@ void CartApi::HandleStream() {
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream2, DOUBLE_BUFFER_SIZE, padValue);
       }
 out:
-      TIMSK2 = 0x02; // Enable timer 2 interrupts (for milliseconds and so on)
       cartInterface.DisableCartridge(); // EXROM HIGH: clean state before returning to command mode
       cartInterface.StartListening();
   }
@@ -1417,8 +1415,6 @@ void CartApi::HandleNonInterruptedStream() {
       // response means the NI stream can actually be started.
       HandleResponse(SUCCESSFUL, 0);
       
-      TIMSK2 = 0; // Disable timer 2 interrupts (millis etc.) for maximum timing precision
-
       noInterrupts();
       uint8_t portDVal = (PORTD & 0x0F);
       uint8_t portCVal = (PORTC & 0xF0);
@@ -1485,7 +1481,6 @@ void CartApi::HandleNonInterruptedStream() {
 
 ni_out:
       interrupts();
-      TIMSK2 = 0x02; // Enable timer 2 interrupts
       cartInterface.DisableCartridge(); // Always return to BASIC-safe bus state
       cartInterface.StartListening();
       switch (exitReason) {
