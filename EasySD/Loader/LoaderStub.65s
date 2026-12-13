@@ -142,14 +142,24 @@ MACHINELANG
 	JMP (DATA_LOW)				; Leave control to loaded stuff 
 
 CARTRIDGE
-	; The 8 KB ROML image is in C64 RAM at $8000-$9FFF.
-	; Arduino raises EXROM immediately after the NMI transfer, so the Kernal
-	; cold reset's RAMTAS runs entirely with EXROM=1 and correctly detects
-	; the full 64 KB RAM.  All BASIC memory pointers are set by RAMTAS itself;
-	; there is nothing useful to pre-fill here.
 	LDA #$00
-	STA BORDER					; black border: visual indication of cartridge launch
-	JMP $FCE2					; Kernal cold reset → finds CBM80 at $8004 in RAM → JMP ($8000)
+	STA BORDER
+	LDA TYPE
+	CMP #TYPE_CARTRIDGE
+	BNE KERNAL_RESET
+	; Mirror the KERNAL reset prologue through the CBM80 check. The CRT
+	; lives in RAM and survives /RESET. Consume its signature once, leaving
+	; both vectors and the register state at cold entry intact.
+	LDX #$FF
+	SEI
+	TXS
+	CLD
+	JSR $FD02
+	BNE KERNAL_RESET
+	STX $8004					; X=0 on match, next reset boots BASIC
+	JMP ($8000)
+KERNAL_RESET
+	JMP $FCE2
 
 ULTIMAX_CART
 	; The Ultimax ROM was received into RAM at $E000-$FFFF.
@@ -159,4 +169,6 @@ ULTIMAX_CART
 	LDA #$00
 	STA BORDER
 	JMP ($FFFC)					; reset vector stored in RAM by the received ROM data
+
+	.cerror * > $03FC, "Loader stub exceeds cassette buffer"
 
