@@ -25,6 +25,19 @@
 // A6 is analog-only: no digitalRead/INPUT_PULLUP support.
 // Returns true when button is released (high), false when pressed (low).
 inline bool selRead() { return analogRead(SEL) >= 512; }
+
+// GPIOR0 bit that sends /IO2 edges to the IO2 stream instead of the command
+// receiver. See the INT1 handler in CartInterface.cpp.
+#define IO2_MODE_STREAM 0
+
+// Queue the byte the next stream edge puts on the page lines, as the PIND and
+// PINC toggle masks the INT1 handler writes. The masks are taken against the
+// lines as they are now, so a stray write to the page ports costs one sample,
+// not the rest of the stream.
+inline void SetStreamNext(uint8_t value) {
+  GPIOR1 = (PORTD ^ value) & 0xF0;
+  GPIOR2 = (PORTC ^ value) & 0x0F;
+}
 inline bool phi2Read() { return digitalRead(PHI2) != LOW; }
 
 #define ONE 1
@@ -58,9 +71,6 @@ class CartInterface {
  
   void SetAddressPinsOutput();
   void IOSetup();
- private : 
-  static void ReceiveInterrupt();
-  
  public :
   static const uint8_t TransferMode = 0;
   void Init();  
@@ -89,6 +99,8 @@ class CartInterface {
   void ResetReceiveNoStateChange();
   void StartListening();
   void EndListening();
+  // Hand /IO2 edges to the IO2 stream; `first` goes out on the first edge.
+  void StartStream(uint8_t first);
 
   void SoftStartListening();
   void SoftEndListening();

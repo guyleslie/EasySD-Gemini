@@ -1249,21 +1249,20 @@ void CartApi::HandleEndTalking() {
 }
 
 
-volatile static uint8_t currentByte = 0;
 volatile static uint8_t usedBuffer = 0;
 
-void CartApi::DoubleBufferedStreaming() {
-    // The C64 reads CARTRIDGE_BANK_VALUE 6 cycles (~6 us) after this /IO2
-    // edge, and the ISR wrapper alone takes ~3 us to get here: put the byte
-    // on the page lines before anything else.
-    cartInterface.SetPage(currentByte);
+// Second half of the /IO2 stream interrupt. The INT1 vector in
+// CartInterface.cpp has already put this edge's byte on the page lines; here
+// the edge is stamped for StreamIdle() and the next byte queued.
+extern "C" void __vector_io2_stream(void) __attribute__((signal, used, externally_visible));
+void __vector_io2_stream(void) {
     lastStreamRequestTime = millis();
 
-    currentByte = (usedBuffer == 0)
+    SetStreamNext((usedBuffer == 0)
         ? sharedBuf.io2.stream1[streamBufferIndex]
-        : sharedBuf.io2.stream2[streamBufferIndex];
-    
-    streamBufferIndex++;    
+        : sharedBuf.io2.stream2[streamBufferIndex]);
+
+    streamBufferIndex++;
     if (streamBufferIndex == DOUBLE_BUFFER_SIZE) {
       streamBufferIndex = 0;
       usedBuffer = 1-usedBuffer;
@@ -1311,17 +1310,15 @@ void CartApi::HandleStream() {
       HandleResponse(SUCCESSFUL, 0);
       
       // Reset state for new stream
-      streamBufferIndex = 0;
       usedBuffer = 0;
-      currentByte = sharedBuf.io2.stream1[0];  // Pre-load first byte
-      streamBufferIndex = 1;                    // Next request will get buffer[1]
+      streamBufferIndex = 1;             // the first edge sends buffer[0]
       lastStreamRequestTime = millis();  // Initialize timeout timer
 
       // EXROM LOW: cartridge ROML chip (AT28C64B / M27C64A) becomes visible to
       // C64 at $8000-$9FFF. Required so the C64's CIA1 ISR can read
       // CARTRIDGE_BANK_VALUE from the chip during streaming.
       cartInterface.EnableCartridge();
-      attachInterrupt(digitalPinToInterrupt(IO2), CartApi::DoubleBufferedStreaming, FALLING);
+      cartInterface.StartStream(sharedBuf.io2.stream1[0]);
 
      
       while(1) {

@@ -59,7 +59,7 @@ void releasePageSelectPins() {
 // up to 2.03 ms with the screen on, when badlines take 43 cycles per 8 lines.
 #define BIT_NEXT_WAIT_US 4000
 
-static void CartInterface::ReceiveInterrupt() {
+static void ReceiveInterrupt() {
     lastInterruptTime = interruptTime;
     interruptTime = micros();
     timeDifference = interruptTime - lastInterruptTime;
@@ -111,6 +111,72 @@ static void CartInterface::ReceiveInterrupt() {
     }
   }
   
+}
+
+// ---------------------------------------------------------------------------
+// The /IO2 interrupt (INT1 on D3), written by hand instead of attachInterrupt().
+//
+// One vector serves both uses of /IO2; IO2_MODE_STREAM in GPIOR0 selects:
+// - Command receive: ReceiveInterrupt() above decodes the bit gaps.
+// - IO2 stream (WavPlayer): the C64 reads CARTRIDGE_BANK_VALUE 6 cycles after
+//   its $DF00 strobe, ~6.1 us or 97 AVR cycles, and the byte has to be on the
+//   page lines by then. The Timer0 ISR behind millis() runs ~98 cycles with
+//   interrupts off, and the attachInterrupt() wrapper took ~60 more before the
+//   page changed, so an edge that came in during Timer0 delivered the previous
+//   byte. Here the page changes 7-9 cycles into the vector: the next byte waits
+//   as toggle masks in GPIOR1/GPIOR2 (SetStreamNext()), and writing a 1 to a
+//   PINx bit toggles that PORTx bit. That takes one register and no flags, so
+//   nothing else is saved first. The rest of the work runs after it in a normal
+//   handler, __vector_io2_stream() in CartApi.cpp.
+// The tails are named __vector_* only so avr-gcc does not warn about a
+// misspelled signal handler; nothing but the INT1 vector jumps to them.
+// GPIOR0-2 are otherwise unused: neither the Arduino core nor SdFat touch them.
+// ---------------------------------------------------------------------------
+extern "C" void __vector_io2_receive(void) __attribute__((signal, used, externally_visible));
+void __vector_io2_receive(void) {
+  ReceiveInterrupt();
+}
+
+ISR(INT1_vect, ISR_NAKED) {
+  asm volatile(
+    "sbis %[mode], %[stream]   \n\t"
+    "jmp  __vector_io2_receive \n\t"
+    "push r24                  \n\t"
+    "in   r24, %[maskD]        \n\t"
+    "out  %[pinD], r24         \n\t"
+    "in   r24, %[maskC]        \n\t"
+    "out  %[pinC], r24         \n\t"
+    "pop  r24                  \n\t"
+    "jmp  __vector_io2_stream  \n\t"
+    :
+    : [mode] "I" (_SFR_IO_ADDR(GPIOR0)), [stream] "I" (IO2_MODE_STREAM),
+      [maskD] "I" (_SFR_IO_ADDR(GPIOR1)), [maskC] "I" (_SFR_IO_ADDR(GPIOR2)),
+      [pinD] "I" (_SFR_IO_ADDR(PIND)), [pinC] "I" (_SFR_IO_ADDR(PINC)));
+}
+
+// Falling edge. An edge latched while the interrupt was off belongs to nobody:
+// drop it instead of running the handler for it now, with the wrong time.
+static void io2On() {
+  if (EIMSK & _BV(INT1)) return;
+  EICRA = (EICRA & ~(_BV(ISC10) | _BV(ISC11))) | _BV(ISC11);
+  EIFR = _BV(INTF1);
+  EIMSK |= _BV(INT1);
+}
+
+static void io2Off() {
+  EIMSK &= ~_BV(INT1);
+  GPIOR0 &= ~_BV(IO2_MODE_STREAM);
+}
+
+static void io2Listen() {
+  GPIOR0 &= ~_BV(IO2_MODE_STREAM);
+  io2On();
+}
+
+void CartInterface::StartStream(uint8_t first) {
+  SetStreamNext(first);
+  GPIOR0 |= _BV(IO2_MODE_STREAM);
+  io2On();
 }
 
 uint8_t CartInterface::ReceiveHandler() {
@@ -280,22 +346,22 @@ void CartInterface::ResetReceiveNoStateChange() {
 
 void CartInterface::StartListening() {
   ResetReceive();
-  attachInterrupt(digitalPinToInterrupt(IO2), CartInterface::ReceiveInterrupt, FALLING);      
+  io2Listen();
 }
 
 void CartInterface::EndListening() {
-  detachInterrupt(digitalPinToInterrupt(IO2));
+  io2Off();
   ResetReceive();
   DisableCartridge();
 }
 
 void CartInterface::SoftStartListening() {
   ResetReceiveNoStateChange();
-  attachInterrupt(digitalPinToInterrupt(IO2), CartInterface::ReceiveInterrupt, FALLING);      
+  io2Listen();
 }
 
 void CartInterface::SoftEndListening() {
-  detachInterrupt(digitalPinToInterrupt(IO2));
+  io2Off();
   ResetReceiveNoStateChange();
 }
 
@@ -376,7 +442,7 @@ void CartInterface::DisableCartridge() {
 }
 
 void CartInterface::EnterBasicSafeMode() {
-  detachInterrupt(digitalPinToInterrupt(IO2));
+  io2Off();
   ResetReceive();
   DisableCartridge();
 }

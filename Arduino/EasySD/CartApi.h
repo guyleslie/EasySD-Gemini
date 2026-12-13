@@ -135,7 +135,6 @@ class CartApi {
   void HandleNonInterruptedStream();
   void HandleReadNextChunk();
 
-  static void DoubleBufferedStreaming();
   bool SendMenuImage(uint8_t bootError);
 
  public:
