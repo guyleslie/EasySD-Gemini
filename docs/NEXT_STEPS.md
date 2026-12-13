@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 26956 / 30720 B (87%, 3764 B free) | 1560 / 2048 B (488 B free) |
-| debug | 28726 / 30720 B (93%, 1994 B free) | 1564 / 2048 B (484 B free) |
+| release | 28042 / 30720 B (91%, 2678 B free) | 1560 / 2048 B (488 B free) |
+| debug | 29920 / 30720 B (97%, 800 B free) | 1564 / 2048 B (484 B free) |
 
 `python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
 PRG/KOA/WAV/CVD plugins.
@@ -52,7 +52,9 @@ debug profile compiles out (`LOG_ENABLE_RAW=0`). So `Unknown cmd` never shows
 the command byte, `chdir FAILED:` never shows the name, `RD` never shows the
 page index. That is the main reason the log does not help.
 
-Budget: 1994 B free, estimated cost 700-1000 B.
+Budget: 800 B free since the error screens (B10), estimated cost 700-1000 B.
+That no longer fits safely. Find savings first, for example by trimming the
+boot error texts or by dropping log sites that the rework replaces anyway.
 
 - **2.1 Make values first-class.** Typed emitters sharing one backend function,
   for example `LOGS(cat, "msg", str)` and `LOGN(cat, "msg", num)`, so every line
@@ -234,7 +236,42 @@ now a fairer place to observe the symptom.
   FAT index and replays from the nearest available earlier boundary on a miss.
   Repeated backward paging and launching row 21 are covered by the PC harness.
   Measure cache misses in large directories on real hardware.
-- **B3 — Menu length.** `TransferMenu()` already uses a 32-bit file size.
+- **B3 — Menu length.** `OpenMenuFromSdRoot()` now requires the file size to
+  match the end address in the menu signature, so a menu is always below
+  $10000 and the transfer counts in 16 bits.
+- **B10 — Error messages on the C64. Done in PC tests, verify on hardware.**
+  - A short SEL that cannot start the menu sends `BootError.s`, which the
+    firmware embeds, instead of `EASYSD.PRG`. The screen shows the cause, then
+    "SEL: TRY AGAIN / HOLD SEL: BASIC" and `ERROR nn  SD cc/dd` (SdFat error
+    code/data).
+  - The causes are:
+    - no card;
+    - a card without a FAT16/FAT32 volume;
+    - no `EASYSD.PRG`;
+    - an `EASYSD.PRG` from another release, or a truncated copy;
+    - an SD read error while the menu is being sent.
+  - The release check uses the signature at $0811 ("EASYSD", then
+    `EASYSD_API_VERSION` from `EasySD.inc`, then the end address). `build.py`
+    exports the file offsets to `FlashLib.h`, so the firmware never hard-codes
+    them.
+  - A refused launch no longer leaves the menu frozen on a black screen: the
+    menu redraws itself, keeps the cursor on the entry and prints the reason
+    on the status line. New codes cover a missing plugin, a damaged plugin and
+    a CRT the RAM launcher cannot run (anything but one 8 KB ROML or Ultimax
+    CHIP). All three plugin types report `PLUGIN MISSING: <EXT>PLUGIN.PRG`
+    from the firmware's own check; the menu's extra open/close round trip for
+    WAV/CVD is gone.
+  - Firmware bugs found on the way:
+    - an error code was held on the page lines for about 5 µs, so the C64
+      could miss it and hang;
+    - after a refused KOA, the next launch by index failed because the
+      directory handle stayed closed;
+    - a missing `/PLUGINS` left the CWD at root.
+  - Cost: +1086 B release, +1194 B debug. The error screen image alone is
+    722 B, up from the 245 B warning it replaced.
+  - Still open: with no card at all, SdFat's three init attempts take about
+    7 s before the error screen appears. On hardware, measure whether one
+    attempt on SEL is enough.
 - **B4 — Regression safety net. STARTED.** `python Tools/build.py test` compiles
   and runs `Tests/*_test.cpp` on the host with any g++ on PATH. `DirSort.h` holds
   the extracted display-order primitives, included by both `CartApi.cpp` and the

@@ -74,6 +74,8 @@ export class Card {
     this.present = true;
     this.initAttempts = 0;
     this.idle = true;
+    // Sectors that answer a read with a data error token, as a worn card does.
+    this.failSectors = new Set();
     this.deselect();
   }
 
@@ -95,6 +97,7 @@ export class Card {
   block(sector) {
     if (sector >= this.disk.length / 512) throw Error('SD sector out of range: ' + sector);
     this.reads++;
+    if (this.failSectors.has(sector)) return [0x04];  // data error token: card ECC failed
     return [0xfe, ...this.disk.subarray(sector * 512, (sector + 1) * 512), 0xff, 0xff];
   }
 

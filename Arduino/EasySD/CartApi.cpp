@@ -114,23 +114,42 @@ static uint8_t WriteUint16(uint8_t* dst, uint16_t value) {
   return count;
 }
 
-static bool OpenMenuFromSdRoot(File &outFile) {
+// Opens EASYSD.PRG and checks it is the menu this firmware was built with:
+// load address $0801, "EASYSD" + EASYSD_API_VERSION at MENU_SIGNATURE_OFFSET
+// and an end address that matches the file size, which catches a copy cut
+// short. Returns 0 with outFile at offset 0, else a BOOT_ERR_* code.
+static uint8_t OpenMenuFromSdRoot(File &outFile) {
   static const char kName0[] PROGMEM = "easysd.prg";
   static const char kName1[] PROGMEM = "EASYSD.PRG";
   static const char * const kNames[] PROGMEM = { kName0, kName1 };
   char buf[12];
 
-  for (uint8_t i = 0; i < 2; i++) {
+  for (uint8_t i = 0; i < 2 && !outFile; i++) {
     strcpy_P(buf, (const char *)pgm_read_ptr(&kNames[i]));
     if (!sd.exists(buf)) { LOGE(SYS, "No SD menu file"); continue; }
     outFile = sd.open(buf, FILE_READ);
-    if (outFile) {
-      return true;
-    }
-    LOGE(SYS, "SD menu open fail");
+    if (!outFile) LOGE(SYS, "SD menu open fail");
   }
+  if (!outFile) return BOOT_ERR_NO_MENU;
 
-  return false;
+  const uint8_t kHead = MENU_SIGNATURE_OFFSET + 9;  // "EASYSD", version, end
+  uint8_t head[kHead];
+  if (outFile.read(head, kHead) != kHead) {
+    // Too short to hold the signature is a bad file; a failed read is not.
+    const bool readError = outFile.getError() != 0;
+    outFile.close();
+    return readError ? BOOT_ERR_READ : BOOT_ERR_BAD_MENU;
+  }
+  const uint8_t* sig = head + MENU_SIGNATURE_OFFSET;
+  const uint16_t end = sig[7] | ((uint16_t)sig[8] << 8);
+  if (head[0] != 0x01 || head[1] != 0x08 || memcmp_P(sig, PSTR("EASYSD"), 6) != 0 ||
+      sig[6] != EASYSD_API_VERSION || outFile.size() != (uint32_t)end - 0x0801 + 2 ||
+      !outFile.seek(0)) {
+    LOGE(SYS, "EASYSD.PRG mismatch");
+    outFile.close();
+    return BOOT_ERR_BAD_MENU;
+  }
+  return 0;
 }
 
 void CartApi::Init() {
@@ -152,7 +171,8 @@ static inline void FlushSerialBeforeProtocolResponse() {
   LOG_FLUSH();
 }
 
-inline void HandleResponse(unsigned char response, uint16_t waitAfterResponse) {
+// Out of line: ~80 call sites; inlined, each one carried its own copy.
+__attribute__((noinline)) static void HandleResponse(unsigned char response, uint16_t waitAfterResponse) {
   FlushSerialBeforeProtocolResponse();
 
   // Two leading SetPage(0) writes ensure the C64 sees a definite low→non-zero
@@ -160,6 +180,11 @@ inline void HandleResponse(unsigned char response, uint16_t waitAfterResponse) {
   cartInterface.SetPage(0);
   cartInterface.SetPage(0);
   cartInterface.SetPage(response);
+  // HandleApi() writes page 0 as soon as the handler returns. The C64 samples
+  // the page every 7 cycles and stalls for 40 on a badline, so a code held for
+  // a few microseconds can be missed and PROT_WaitProcessing never returns.
+  // Only a launch or a stream, which take the lines over at once, may pass 0.
+  if (waitAfterResponse == 0 && response < SUCCESSFUL) waitAfterResponse = 1;
   if (waitAfterResponse!=0) delay(waitAfterResponse);
 }
 
@@ -360,7 +385,7 @@ void CartApi::HandleWriteFile() {
   } else if (!workingFile.sync()) {
     HandleResponse(FILE_WRITE_HAS_FAILED, 0);
   } else {
-    HandleResponse(SUCCESSFUL, 0);
+    HandleResponse(SUCCESSFUL, 1);
   }
 }
 
@@ -385,7 +410,7 @@ void CartApi::HandleDeleteFile() {
     return;
   }
   if (sd.remove(s_sfnBuf)) {
-    HandleResponse(SUCCESSFUL, 0);
+    HandleResponse(SUCCESSFUL, 1);
   } else {
     HandleResponse(FILE_DELETION_FAILED, 0);
   }
@@ -428,7 +453,7 @@ void CartApi::HandleLongSeekFile() {
   if (seekDirection == SEEK_FROM_BEGINNING)      ok = workingFile.seekSet(seekPosition);
   else if (seekDirection == SEEK_FROM_CURRENT)   ok = workingFile.seekCur(seekPosition);
   else if (seekDirection == SEEK_FROM_END)        ok = workingFile.seekEnd(seekPosition);
-  HandleResponse(ok ? SUCCESSFUL : CANT_SEEK, 0);
+  HandleResponse(ok ? SUCCESSFUL : CANT_SEEK, 1);
 }
 
 
@@ -762,7 +787,7 @@ void CartApi::HandleDeleteDirectory() {
     return;
   }
   if (sd.rmdir(s_sfnBuf)) {
-    HandleResponse(SUCCESSFUL, 0);
+    HandleResponse(SUCCESSFUL, 1);
   } else {
     HandleResponse(DIR_DELETION_FAILED, 0);
   }
@@ -785,7 +810,7 @@ void CartApi::HandleCreateDirectory() {
     HandleResponse(DIR_ALREADY_EXISTS, 0);
   } else {
     if (sd.mkdir(fileName)) {
-      HandleResponse(SUCCESSFUL, 0);
+      HandleResponse(SUCCESSFUL, 1);
     } else {
       HandleResponse(DIR_CREATION_FAILED, 0);
     }
@@ -978,7 +1003,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
     LOGE(SYS, "KOA plugin missing");
     workingFile.close();
     RestorePathIfProvided(returnPath);
-    HandleResponse(FILE_NOT_FOUND, 0);
+    HandleResponse(PLUGIN_NOT_FOUND, 0);
     return;
   }
 
@@ -988,7 +1013,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
     pluginFile.close();
     workingFile.close();
     RestorePathIfProvided(returnPath);
-    HandleResponse(INVALID_CONTENT, 0);
+    HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
 
@@ -999,7 +1024,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
     pluginFile.close();
     workingFile.close();
     RestorePathIfProvided(returnPath);
-    HandleResponse(INVALID_CONTENT, 0);
+    HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
 
@@ -1010,7 +1035,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
     LOGE(SYS, "KOA plugin read");
     workingFile.close();
     RestorePathIfProvided(returnPath);
-    HandleResponse(INVALID_CONTENT, 0);
+    HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
 
@@ -1019,6 +1044,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
   byte transferPages = (byte)(transferLength / 256 + (padBytes > 0 ? 1 : 0));
 
   LOGI(SYS, "KOA transfer");
+  dirFunc.CloseDirHandle();  // not held open through the launch burst
   HandleResponse(SUCCESSFUL, 0);
   cartInterface.EndListening();
   cartInterface.ResetIndex();
@@ -1112,7 +1138,8 @@ void CartApi::HandleInvokeWithName() {
       bool navOk = dirFunc.NavigateToPath(fileName);
       *const_cast<char*>(lastSlash) = '/';
       if (!navOk) {
-        HandleResponse(DIR_NOT_FOUND, 0);
+        dirFunc.NavigateToPath(savedPath);  // failure leaves the CWD at root
+        HandleResponse(expectPluginSession ? PLUGIN_NOT_FOUND : DIR_NOT_FOUND, 0);
         return;
       }
     }
@@ -1128,7 +1155,7 @@ void CartApi::HandleInvokeWithName() {
   if (!dirFunc.FindFileSFN(openName, nameLen, s_sfnBuf, sizeof(s_sfnBuf))) {
     // Restore user CWD before erroring so menu state stays consistent.
     dirFunc.NavigateToPath(savedPath);
-    HandleResponse(FILE_NOT_FOUND, 0);
+    HandleResponse(expectPluginSession ? PLUGIN_NOT_FOUND : FILE_NOT_FOUND, 0);
     return;
   }
   openName = s_sfnBuf;
@@ -1144,6 +1171,25 @@ void CartApi::HandleInvokeWithName() {
   dirFunc.CloseDirHandle();
   HandleResponse(SUCCESSFUL, 0);
   LoadAndLaunchFile(openName, expectPluginSession);
+}
+
+// The RAM launcher runs what fits a plain ROML or Ultimax slot: a type 0
+// cartridge whose single CHIP packet is 8 KB at $8000 or ends by $FFFF from
+// $E000 up. Bank-switched and 16 KB images would start and then crash.
+static bool IsSupportedCrt(File& file) {
+  // CRT header and the first CHIP header. ni[130+] is free during command
+  // dispatch (see HandleOpenFile); a local copy would cost 80 B of stack.
+  uint8_t* head = sharedBuf.ni + 130;
+  if (!file.seek(0) || file.read(head, 80) != 80 ||
+      memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] || head[23] ||
+      memcmp_P(head + 64, PSTR("CHIP"), 4) != 0) {
+    return false;
+  }
+  const uint16_t load = ((uint16_t)head[76] << 8) | head[77];
+  const uint16_t size = ((uint16_t)head[78] << 8) | head[79];
+  if (size == 0 || file.size() != 80UL + size) return false;  // one CHIP only
+  if (load == 0x8000) return size <= 0x2000;
+  return load >= 0xE000 && 0x10000UL - load >= size;
 }
 
 void CartApi::HandleInvokeWithIndex() {
@@ -1180,7 +1226,13 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
-  dirFunc.CloseDirHandle();
+  // The directory handle stays open until the launch is certain: after a
+  // refusal the menu stays up and the next launch by index needs it.
+  if (selectedType == ENTRY_TYPE_CRT && !IsSupportedCrt(workingFile)) {
+    workingFile.close();
+    HandleResponse(UNSUPPORTED_CRT, 0);
+    return;
+  }
 
   // KOA files require a two-file transfer (media + KOAPLUGIN.PRG).
   // workingFile is already open; HandleKoalaInvokeFromOpenFile uses it directly.
@@ -1189,6 +1241,7 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
+  dirFunc.CloseDirHandle();
   HandleResponse(SUCCESSFUL, 0);
   LoadAndLaunchOpenedFile(selectedName, false, selectedType);
 }
@@ -1667,37 +1720,66 @@ void CartApi::TransferMenu() {
   InvalidatePageEntryCache();
   dirFunc.ReInit();
 
-  unsigned char readFromFile = 0;
   LOG_PRINT_F("Menu RAM="); LOG_PRINTLN(FreeStack());
-  if (OpenMenuFromSdRoot(workingFile)) {
-    readFromFile = 1;
+  uint8_t error = OpenMenuFromSdRoot(workingFile);
+  if (!error) {
+    const bool readOk = SendMenuImage(0);
+    workingFile.close();
+    if (readOk) {
+      cartInterface.StartListening();
+      return;
+    }
+    // The C64 is already running a menu with holes in it: replace it.
+    LOGE(SD, "Menu read error");
+    error = BOOT_ERR_READ;
   }
+  TransferBootError(error);
+}
 
-  // uint32_t, not int: File::size() is 32-bit and a menu PRG larger than 32 KB
-  // would wrap an int negative, making the transfer loops below do nothing.
-  uint32_t menu_data_length = (readFromFile ? workingFile.size() : (uint32_t)data_len);
+// Shown only after a SEL press (or a plugin exit): a cold boot stays in BASIC.
+// No session is opened; SEL retries, a long SEL returns to BASIC.
+void CartApi::TransferBootError(uint8_t errorCode) {
+  LOGE(SYS, "Boot error screen");
+  LOG_PRINT_F(" code="); LOG_PRINTLN(errorCode);
+  cartInterface.EndListening();
+  SendMenuImage(errorCode);
+}
+
+// Streams EASYSD.PRG from workingFile (bootError == 0) or the embedded error
+// screen through the ROML loader. The error screen gets its code and the
+// SdFat error code/data patched in at BOOT_ERROR_PATCH_OFFSET (FlashLib.h,
+// exported by build.py). Returns false if an SD read failed on the way.
+bool CartApi::SendMenuImage(uint8_t bootError) {
+  // OpenMenuFromSdRoot() tied the menu size to an end address below $10000.
+  const uint16_t length = bootError ? (uint16_t)bootErrorLen : (uint16_t)workingFile.size();
+  uint8_t patch[3] = { bootError, sd.sdErrorCode(), sd.sdErrorData() };
+  if (bootError == BOOT_ERR_NO_MENU || bootError == BOOT_ERR_BAD_MENU) {
+    patch[1] = patch[2] = 0;  // the card is fine; an old SdFat code would mislead
+  }
+  bool readOk = true;
+  auto byteAt = [&](uint16_t i) -> uint8_t {
+    if (bootError) {
+      const uint16_t at = i - BOOT_ERROR_PATCH_OFFSET;
+      return at < sizeof(patch) ? patch[at] : pgm_read_byte(bootErrorData + i);
+    }
+    const int value = workingFile.read();
+    if (value < 0) {
+      readOk = false;
+      return 0;
+    }
+    return (uint8_t)value;
+  };
 
   cartInterface.EnableCartridge();
   cartInterface.ResetC64();
 
   delay(300);
 
-  unsigned char low;
-  unsigned char high;
-
-  if (!readFromFile) {
-    low = pgm_read_byte(cartridgeData);
-    high = pgm_read_byte(cartridgeData+1);
-  } else {
-    low = workingFile.read();
-    high = workingFile.read();
-  }
-
-  long transferLength = (long)menu_data_length - 2;
-  long padBytes = (transferLength%256==0) ? 0 : 256 - transferLength%256;
-  byte transferPages = (byte)(transferLength/256 + (padBytes>0 ? 1 : 0));
-
-  SendHeader(low, high, transferPages,transferLength, TYPE_MENU, cartInterface.TransferMode); 
+  const uint8_t low = byteAt(0);
+  const uint8_t high = byteAt(1);
+  const uint16_t transferLength = length - 2;
+  SendHeader(low, high, (uint8_t)((transferLength + 255) >> 8), transferLength,
+             TYPE_MENU, cartInterface.TransferMode);
   cartInterface.ResetIndex();
   
   #ifdef  USERAMLAUNCHER
@@ -1705,30 +1787,18 @@ void CartApi::TransferMenu() {
   #endif
 
   noInterrupts();
-  if (!readFromFile) {
-    for (uint32_t i=2;i<menu_data_length;i++) {
-     unsigned char value = pgm_read_byte(cartridgeData+i);    
-     cartInterface.TransmitByteFast(value); 
-    }  
-  } else {
-    for (uint32_t i=2;i<menu_data_length;i++) {
-     unsigned char value = workingFile.read();   
-     cartInterface.TransmitByteFast(value); 
-    }     
+  for (uint16_t i = 2; i < length; i++) {
+    cartInterface.TransmitByteFast(byteAt(i));
   }
-
-  if (padBytes>0) {
-    for (int i=0;i<padBytes;i++) {    
-      cartInterface.TransmitByteFast(0x00); 
-    }
+  // Zero-fill the last page.
+  for (uint8_t pad = (uint8_t)-transferLength; pad != 0; pad--) {
+    cartInterface.TransmitByteFast(0x00);
   }
   interrupts();
 
   delayMicroseconds(30);
   cartInterface.DisableCartridge();
-  cartInterface.StartListening();
-
-  if (readFromFile && workingFile) workingFile.close();
+  return readOk;
 }
 
 

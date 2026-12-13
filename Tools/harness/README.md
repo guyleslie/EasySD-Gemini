@@ -22,13 +22,12 @@ A mappában a `kernal-901227-03.bin`, `basic-901226-01.bin` és `chargen-901225-
 
 ## Fejlesztés közben
 
-A `harness` cél újrafordítja a menüt, a ROML betöltőt, a figyelmeztető programot és a Nano firmware-t. A teszt HEX-fájlja az `EasySD/build/harness/` mappába kerül, az ISP feltöltési csomag változatlan marad. A `--debug` a firmware soros naplózását kapcsolja be. A `--trace` megjeleníti a szimulált időt, a SEL és RESET eseményeket, a fontosabb C64 programcímeket, a küldött parancsbájtokat és az elérhető UART-naplót.
+A `harness` cél újrafordítja a menüt, a ROML betöltőt, a beépített hibaképernyőt és a Nano firmware-t. A teszt HEX-fájlja az `EasySD/build/harness/` mappába kerül, az ISP feltöltési csomag változatlan marad. A `--debug` a firmware soros naplózását kapcsolja be. A `--trace` megjeleníti a szimulált időt, a SEL és RESET eseményeket, a fontosabb C64 programcímeket, a küldött parancsbájtokat és az elérhető UART-naplót.
 
 | `--scenario` | Ellenőrzés |
 |---|---|
 | `normal` | Indulás BASIC-be, 5 ms-os gombimpulzus kiszűrése, rövid SEL, menüátvitel, IO2 kommunikáció, 23 fájl rendezése, memóriakijelzés, lapozás oda-vissza, PRG futtatása és hosszú SEL után újra BASIC. Ez az alapértelmezés. |
 | `late-card` | A kártya az induláskor hiányzik. Az inicializálási kísérletek után a kártya bekerül, a rövid SEL újrapróbálja az olvasást. Ezután a teljes normál teszt lefut. |
-| `missing-menu` | A FAT16 kártyáról hiányzik az EASYSD.PRG. A firmware-be épített figyelmeztetésnek meg kell jelennie a C64 képernyőmemóriájában. |
 | `last-row` | A második oldal első sorából a fel nyíllal visszalép az első oldal utolsó sorára. Ellenőrzi, hogy a 21. program indul el. |
 | `paging` | 86 fájl, öt oldal. Minden oldalt ellenőriz négy előre- és négy visszalapozás során. A `--trace` megadja az egyes lapozások idejét és az SD-szektorolvasások számát. |
 | `long-names` | Két, azonos 15 karakterrel kezdődő hosszú fájlnév határolja az első és a második oldalt. Mindkét fájlnak a megfelelő oldalon kell szerepelnie. |
@@ -37,7 +36,13 @@ A `harness` cél újrafordítja a menüt, a ROML betöltőt, a figyelmeztető pr
 | `menu-reset` | A C64 reset gombja a menüben. A gépnek BASIC-be kell indulnia, nem a ROML betöltőbe. Utána egy kézfogás nélküli parancsbájt a $DFxx területen nem válthat ki semmit. A rövid SEL újra betölti a menüt. |
 | `menu-sel` | Ugyanez hosszú SEL-lel a menüből. |
 | `card-swap` | Induláskor másik kártya van a foglalatban, mint a SEL megnyomásakor. A rövid SEL újrainicializálja az új kártyát, és a teljes normál teszt az új kártya fájljaival fut le. |
-| `all` | Mind a tizenegy eset külön bekapcsolással, az első hibáig. |
+| `launch-errors` | A firmware négy indítást elutasít: rossz méretű KOA, 16 KiB-os CRT, KOA és WAV a `/PLUGINS` mappa nélkül. Minden esetben vissza kell állnia a menüképnek és a színeknek, a kurzornak a kiválasztott soron kell maradnia, az állapotsorban pedig a hibaszövegnek kell megjelennie. Ilyen például a `PLUGIN MISSING: KOAPLUGIN.PRG`. Végül egy PRG-nek el kell indulnia ugyanabban a munkamenetben. |
+| `no-card` | Nincs kártya sem induláskor, sem a SEL megnyomásakor. A beépített hibaképernyőn a `NO SD CARD FOUND` szövegnek kell megjelennie. Hosszú SEL után a gépnek BASIC-be kell lépnie. A kártya behelyezése után a rövid SEL elindítja a menüt. |
+| `not-fat` | A kártya válaszol, de nincs rajta FAT kötet. Ennek a hibaképernyőnek a szövege `SD CARD IS NOT FAT32 OR FAT16`. Jó kártyára cserélés után a SEL elindítja a menüt. |
+| `missing-menu` | A FAT16 kártyáról hiányzik az EASYSD.PRG. A hibaképernyőn az `EASYSD.PRG NOT FOUND` szövegnek kell megjelennie. |
+| `bad-menu` | Az EASYSD.PRG más API-verzióhoz készült, majd egy csonka példány kerül a kártyára. A hibaképernyő mindkét esetben megjelenik. |
+| `read-error` | Az EASYSD.PRG egyik szektora adathibát jelez. A hibás menü helyére a firmware az `SD CARD READ ERROR` képernyőt küldi. |
+| `all` | Mind a tizenhat eset külön bekapcsolással, az első hibáig. |
 
 Gyors ismétlés az utolsó harness fordítással, illetve saját HEX-fájllal és szándékos átviteli hibával külön-külön is lehetséges.
 
@@ -49,7 +54,7 @@ node Tools/harness/run.js --drop-nmi 300
 
 A harmadik parancs kihagyja a 300. NMI-impulzust a C64 bemenetén. A jelenlegi betöltőnél a várt eredmény `[FAIL] Loader stub timeout`. A számozás minden bekapcsoláskor 1-től indul. A külön megadott HEX-hez is az aktuális `EasySD/build/` könyvtár ROML-, PRG- és szimbólumfájljaival fut a teszt.
 
-A CRT-tesztek a KERNAL 901227-03 változatát és egy szabványos, egyetlen CHIP blokkot tartalmazó tesztképet használnak. A RAM-ba másolt CRT indulásakor a betöltő a KERNAL ellenőrzése után nullázza a `$8004` címen a `CBM80` azonosító első bájtját. A két belépési vektor és az SD-n lévő fájl változatlan. Az azonosítót futás közben ellenőrző vagy visszaíró programok eltérően viselkedhetnek. A teszt nem fedi le a bankváltós vagy Ultimax cartridge-eket.
+A CRT-tesztek a KERNAL 901227-03 változatát és egy szabványos, egyetlen CHIP blokkot tartalmazó tesztképet használnak. A RAM-ba másolt CRT indulásakor a betöltő a KERNAL ellenőrzése után nullázza a `$8004` címen a `CBM80` azonosító első bájtját. A két belépési vektor és az SD-n lévő fájl változatlan. Az azonosítót futás közben ellenőrző vagy visszaíró programok eltérően viselkedhetnek. A `launch-errors` csak azt ellenőrzi, hogy a 16 KiB-os kép elutasítása megtörténik. A bankváltós és az Ultimax cartridge-ek futtatását a teszt nem fedi le.
 
 Siker esetén a kilépési kód 0. Hiba esetén a kód nem nulla, és futás közbeni hibánál látható a két CPU programcíme, az NMI-impulzusok, IO2-hozzáférések, resetek és szektorolvasások száma, valamint a kiválasztott EPROM-lap. A kiírt idő a bekapcsolás óta eltelt szimulált idő.
 
@@ -57,7 +62,7 @@ Siker esetén a kilépési kód 0. Hiba esetén a kód nem nulla, és futás kö
 
 - [board.js](board.js) az avr8js segítségével futtatja a 16 MHz-es AVR-t 2 KiB SRAM-mal. A Timer0, az A6-os analóg gomb, az SPI és az UART működését emulálja. A D4–D7 és A0–A3 kimenetek választják ki az EPROM lapját. A D2 az EXROM, a D8 az NMI, a D9 a RESET vezetéket kezeli. Az NMI és a RESET a C64 oldalán felhúzott, közös vezeték: a C64 reset gombja a D9 bemeneten is látszik. A C64 $DF00–$DFFF hozzáférései a D3 bemeneten megszakítást váltanak ki.
 - [c64.js](c64.js) a Sfotty 6502 magot használja a 6510 utasításainak végrehajtására. Modellezi a bankváltást, a ROM-okat, a PAL raszterszámlálót és a szükséges CIA-regisztereket. A két CPU közös szimulált időben fut.
-- [sd.js](sd.js) egy olvasásra szolgáló, memóriabeli FAT16 lemezt készít. Csere után a kártya inicializálatlan, és újrainicializálásig minden olvasást elutasít. A firmware saját SdFat kódja SPI-n keresztül olvassa a szektorokat. A fájlok fordított sorrendben kerülnek a kártyára.
-- [run.js](run.js) tartalmazza az ellenőrzéseket. A menü tartalmát közvetlenül a betöltés után összeveti a C64 RAM-jával. A tesztprogram minden lehetséges bájtértéket tartalmaz, és a saját fájlszámát írja a $C100 címre. A teszt ellenőrzi a kód futását és a betöltött bájtokat is.
+- [sd.js](sd.js) egy olvasásra szolgáló, memóriabeli FAT16 lemezt készít. Csere után a kártya inicializálatlan, és újrainicializálásig minden olvasást elutasít. Kijelölt szektorok olvasásakor a kártya adathiba-tokent ad vissza. A firmware saját SdFat kódja SPI-n keresztül olvassa a szektorokat. A fájlok fordított sorrendben kerülnek a kártyára.
+- [run.js](run.js) tartalmazza az ellenőrzéseket. A menü tartalmát közvetlenül a betöltés után összeveti a C64 RAM-jával. A hibaképernyőnél ugyanezt teszi a firmware által beírt három bájt kivételével, majd a képernyőmemóriából kiolvassa a szöveget. A tesztprogram minden lehetséges bájtértéket tartalmaz, és a saját fájlszámát írja a $C100 címre. A teszt ellenőrzi a kód futását és a betöltött bájtokat is.
 
 A modell a fenti adatátviteli útvonalak tesztelésére készült. A VIC-II buszfoglalását és képét, a SID hangját, a teljes CIA-t, a kártyaírást és az SD-kártyák változó késleltetését nem szimulálja. A WAV- és CVD-lejátszást nem ellenőrzi. Az elektromos hibák, érintkezési problémák és a valódi időzítési tartalék méréséhez továbbra is fizikai hardver kell.

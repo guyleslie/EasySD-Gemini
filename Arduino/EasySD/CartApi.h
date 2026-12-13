@@ -25,7 +25,20 @@
 #define FILE_INFO_FAILED      0x0F  // reserved; kept for protocol completeness
 #define INVALID_SOURCE_TYPE   0x10
 #define INVALID_CONTENT       0x11
+#define PLUGIN_NOT_FOUND      0x12  // /PLUGINS/<EXT>PLUGIN.PRG (or the folder) missing
+#define PLUGIN_DAMAGED        0x13  // plugin has the wrong load address or size
+#define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML or Ultimax CHIP
 #define SUCCESSFUL            0x80
+
+// ============================================================================
+// Start-up failures named by the embedded error screen
+// (EasySD/Menu/BootError/BootError.s). The values index its message table.
+// ============================================================================
+#define BOOT_ERR_NO_CARD      1  // card init failed (no card, dead card)
+#define BOOT_ERR_NOT_FAT      2  // card answers, no FAT16/FAT32 volume
+#define BOOT_ERR_NO_MENU      3  // no EASYSD.PRG in the root folder
+#define BOOT_ERR_BAD_MENU     4  // EASYSD.PRG from another release, or cut short
+#define BOOT_ERR_READ         5  // SD read failed while sending EASYSD.PRG
 
 // ============================================================================
 // Command codes — must match EasySD.inc on the C64 side
@@ -123,6 +136,7 @@ class CartApi {
   void HandleReadNextChunk();
 
   static void DoubleBufferedStreaming();
+  bool SendMenuImage(uint8_t bootError);
 
  public:
   void SendHeader(unsigned char startLow, unsigned char startHigh,
@@ -132,6 +146,7 @@ class CartApi {
   void HandleApi();
   void SendLoaderStub();
   void TransferMenu();
+  void TransferBootError(uint8_t errorCode);
   void ResetNoCartridge();
   void LoadAndLaunchFile(const char* path, bool expectPluginSession);
   void LoadAndLaunchOpenedFile(const char* displayName, bool expectPluginSession, uint8_t entryType);

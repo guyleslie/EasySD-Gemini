@@ -211,8 +211,13 @@ void loop() {
           cartApi.ResetNoCartridge();
         } else {
           // Short press: release at or before the 1000 ms threshold -> menu.
+          // If the card cannot be used, say why on the C64. An SdFat card
+          // error means no card (or a dead one); without one the card
+          // answered but holds no FAT16/FAT32 volume (exFAT, unformatted).
           if (ensureCardReady()) {
             cartApi.TransferMenu();
+          } else {
+            cartApi.TransferBootError(sd.sdErrorCode() ? BOOT_ERR_NO_CARD : BOOT_ERR_NOT_FAT);
           }
         }
         suppressButtonsFor(BUTTON_POST_ACTION_GUARD_MS);

@@ -35,26 +35,58 @@ function symbols(file) {
 }
 
 // Standard single-CHIP ROML. Increment $c100 at cold start, then spin.
-function cartridge() {
-  const crt = Buffer.alloc(80 + 8192);
+// A 16 KB CHIP is what the RAM launcher cannot run.
+function cartridge(size = 8192) {
+  const crt = Buffer.alloc(80 + size);
   crt.write('C64 CARTRIDGE   ');
   crt.writeUInt32BE(64, 16);
   crt.writeUInt16BE(0x100, 20);
-  crt[25] = 1;
+  crt[25] = size > 8192 ? 0 : 1;
   crt.write('CHIP', 64);
-  crt.writeUInt32BE(16 + 8192, 68);
+  crt.writeUInt32BE(16 + size, 68);
   crt.writeUInt16BE(0x8000, 76);
-  crt.writeUInt16BE(8192, 78);
+  crt.writeUInt16BE(size, 78);
   crt.set([9, 0x80, 9, 0x80, 0xc3, 0xc2, 0xcd, 0x38, 0x30,
     0xee, 0, 0xc1, 0x4c, 0x0c, 0x80], 80);
   return crt;
 }
 
+// Start-up failures: the firmware sends the embedded error screen
+// (BootError.s) on SEL. code = BOOT_ERR_* in CartApi.h.
+const BOOT_ERRORS = {
+  'no-card': { code: 1, text: 'NO SD CARD FOUND' },
+  'not-fat': { code: 2, text: 'SD CARD IS NOT FAT32 OR FAT16' },
+  'missing-menu': { code: 3, text: 'EASYSD.PRG NOT FOUND' },
+  'bad-menu': { code: 4, text: 'EASYSD.PRG IS DAMAGED OR WRONG VERSION' },
+  'read-error': { code: 5, text: 'SD CARD READ ERROR' },
+};
+
+// Screen RAM rows as text: uppercase charset (boot error screen) or the
+// menu's mixed-case charset, where ASCII $41-$5A is uppercase.
+function screenText(ram, row, count = 1, mixed = false) {
+  const lines = [];
+  for (let r = row; r < row + count; r++) {
+    let text = '';
+    for (const byte of ram.subarray(0x400 + r * 40, 0x428 + r * 40)) {
+      const c = byte & 127;
+      text += c >= 1 && c <= 26 ? String.fromCharCode(c + (mixed ? 96 : 64))
+        : c >= 0x20 && c < 0x60 ? String.fromCharCode(c) : ' ';
+    }
+    lines.push(text);
+  }
+  return lines.join('\n');
+}
+
 function simulate(scenario) {
   console.log('EasySD / PAL C64  [' + scenario + ']');
   const flash = flashImage(readFileSync(args.hex || join(build, 'harness/EasySD.ino.hex'), 'utf8'));
-  const missing = scenario === 'missing-menu';
-  const menu = readFileSync(join(build, missing ? 'warning.prg' : 'easysd.prg'));
+  const bootError = BOOT_ERRORS[scenario];
+  const menu = readFileSync(join(build, 'easysd.prg'));
+  const errorScreen = readFileSync(join(build, 'booterror.prg'));
+  const errorSym = symbols('BootError.s.txt');
+  // An EASYSD.PRG for another API version: the firmware must refuse it.
+  const otherVersion = Buffer.from(menu);
+  otherVersion[24]++;
   const sym = symbols('easysd.txt');
   // PRG at $2000: write its file number to $c100, then loop.
   // Cross a sector boundary and exercise all 256 EPROM pages.
@@ -65,17 +97,35 @@ function simulate(scenario) {
     return bytes;
   }
   const crt = scenario.startsWith('crt-');
+  const launchErrors = scenario === 'launch-errors';
   let files = Array.from({ length: scenario === 'paging' ? 86 : 23 }, (_, i) => ({
     name: 'TEST' + String(i + 1).padStart(2, '0') + '.PRG', bytes: probe(i + 1),
   }));
   if (crt) files[0] = { name: 'AUTO.CRT', bytes: cartridge() };
+  // Launches the firmware refuses; there is no /PLUGINS folder on the card.
+  // [row, file, status line text]
+  const refused = [
+    [0, { name: 'BADPIC.KOA', bytes: Buffer.alloc(500, 1) }, 'FILE IS DAMAGED OR NOT SUPPORTED'],
+    [1, { name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
+    [2, { name: 'PICTURE.KOA', bytes: Buffer.alloc(10003, 1) }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
+    [3, { name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
+  ];
+  if (launchErrors) files.splice(0, 4, ...refused.map(([, file]) => file));
   if (scenario === 'long-names') {
     files[20].name = 'THE LONG GAME 01 - INTRO.PRG';
     files[21].name = 'THE LONG GAME 01 - MUSIC.PRG';
     files[22].name = 'ZZZ.PRG';
   }
-  const card = new Card(makeDisk(missing ? null : menu, files));
-  card.present = scenario !== 'late-card';
+  const goodDisk = () => makeDisk(menu, files);
+  const disk = {
+    'not-fat': () => Buffer.alloc(8192 * 512),  // card answers, no FAT volume
+    'missing-menu': () => makeDisk(null, files),
+    'bad-menu': () => makeDisk(otherVersion, files),
+  }[scenario] || goodDisk;
+  const card = new Card(disk());
+  card.present = scenario !== 'late-card' && scenario !== 'no-card';
+  // EASYSD.PRG starts in cluster 2, the first data sector (see makeDisk).
+  if (scenario === 'read-error') card.failSectors.add(1 + 2 * 32 + 16 + 10);
   const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']));
   const { ram, cpu } = board.c64;
   const at = addr => cpu.state === DECODE && cpu.PC === addr;
@@ -93,8 +143,33 @@ function simulate(scenario) {
       const offset = sym.DIRLOAD + 2 + i * 32;
       const { name } = files[index * 21 + i];
       assert.equal(ram.toString('latin1', offset, offset + 31).split('\0')[0], name.slice(0, 31));
-      assert.equal(ram[offset + 31], name.endsWith('.CRT') ? sym.ENTRY_TYPE_CRT : sym.ENTRY_TYPE_PRG);
+      assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + name.slice(-3)]);
     }
+  }
+  // The embedded error screen, byte-exact apart from the three patched bytes.
+  let errorShownMs = 0;
+  function checkErrorScreen({ code, text }) {
+    assert.ok(board.run(1000, () => at(errorSym.LOOP)), 'Error screen timeout');
+    const base = errorScreen.readUInt16LE();
+    const patch = errorSym.ERROR_CODE - base;
+    errorScreen.subarray(2).forEach((byte, i) => {
+      if (i < patch || i > patch + 2) assert.equal(ram[base + i], byte, 'Error screen RAM mismatch at $' + (base + i).toString(16));
+    });
+    assert.equal(ram[errorSym.ERROR_CODE], code);
+    const screen = screenText(ram, 0, 25);
+    assert.ok(screen.includes(text), 'Error text missing: ' + text + '\n' + screen);
+    assert.ok(screen.includes('SEL: TRY AGAIN     HOLD SEL: BASIC'), 'Error screen footer missing');
+    assert.ok(screen.includes('ERROR 0' + code + '  SD '), 'Error screen code line missing');
+    assert.equal(board.c64.exrom, false, 'Cartridge visible under the error screen');
+    errorShownMs = board.ms;
+    // SEL presses that start inside the firmware's post-action guard are ignored.
+    board.run(300);
+    return screen.split('\n').find(line => line.includes('ERROR 0')).trim();
+  }
+  function keyWait(code, ms = 1500) {
+    key(code);
+    assert.ok(board.run(ms, () => ram[0xc6] === 0), 'Key not read');
+    assert.ok(board.run(ms, () => at(sym.INPUT_GET)), 'Key handler timeout');
   }
   // One byte in the pulse code PROT_Send uses: two $DFxx accesses 390 us (0)
   // or 760 us (1) apart, then the ~1.8 ms gap before the next bit.
@@ -128,8 +203,8 @@ function simulate(scenario) {
     assert.ok(card.initAttempts > 0, 'No SPI CMD0');
     if (!card.present) {
       assert.equal(card.reads, 0);
-      card.present = true;
-      pass('BASIC without SD, inserted card');
+      card.present = scenario === 'late-card';
+      pass(card.present ? 'BASIC without SD, inserted card' : 'BASIC without SD');
     } else {
       assert.ok(card.reads > 0, 'No SPI block reads');
       pass('Cold boot, SPI reads');
@@ -144,23 +219,56 @@ function simulate(scenario) {
     board.run(50);
     assert.equal(board.resets, 0, 'SEL bounce triggered a reset');
     board.press(100);
-    assert.ok(board.run(2500, () => at(0x033c)), 'Loader stub timeout');
-    assert.ok(card.reads > 0, 'SD retry failed');
+    // Without a card SdFat retries its init three times before giving up.
+    const selAt = board.ms;
+    assert.ok(board.run(card.present ? 2500 : 8000, () => at(0x033c)), 'Loader stub timeout');
+    if (card.present) assert.ok(card.reads > 0, 'SD retry failed');
     if (scenario === 'card-swap') assert.ok(card.initAttempts > initAttempts, 'Swapped card not re-initialized');
-    const base = menu.readUInt16LE();
+    // The read error surfaces only while the menu streams: that one goes out first.
+    const image = bootError && scenario !== 'read-error' ? errorScreen : menu;
+    const base = image.readUInt16LE();
     assert.equal(board.resets, 1);
     // Ten header bytes, a padded 256-byte launcher, then whole payload pages.
-    const menuPulses = 10 + 256 + Math.ceil((menu.length - 2) / 256) * 256;
+    const pulses = prg => 10 + 256 + Math.ceil((prg.length - 2) / 256) * 256;
+    const menuPulses = pulses(image);
     assert.equal(board.nmi, menuPulses);
-    const mismatch = menu.subarray(2).findIndex((byte, i) => byte !== ram[base + i]);
-    if (mismatch !== -1) throw Error('Menu RAM mismatch at $' + (base + mismatch).toString(16));
-    pass('ROML loader, byte-exact menu transfer');
-    if (missing) {
-      const warning = symbols('Warning.s.txt');
-      assert.ok(board.run(500, () => at(warning.LOOP)), 'Warning screen timeout');
-      const title = ram.subarray(warning.TITLE1, warning.TITLE1 + 40);
-      assert.ok(ram.subarray(0x568, 0x568 + 40).equals(title), 'Warning text missing');
-      pass('Embedded warning displayed without EASYSD.PRG');
+    if (!bootError) {
+      const mismatch = menu.subarray(2).findIndex((byte, i) => byte !== ram[base + i]);
+      if (mismatch !== -1) throw Error('Menu RAM mismatch at $' + (base + mismatch).toString(16));
+      pass('ROML loader, byte-exact menu transfer');
+    }
+    if (bootError) {
+      if (scenario === 'read-error') {
+        // The menu with a hole in it is replaced as it starts.
+        assert.ok(board.run(3000, () => board.resets === 2 && at(0x033c)), 'No error screen after the read error');
+        assert.equal(board.nmi, menuPulses + pulses(errorScreen));
+      }
+      const line = checkErrorScreen(bootError);
+      pass('Error screen ' + Math.round(errorShownMs - selAt) + ' ms after SEL: ' + bootError.text + ' [' + line + ']');
+      if (scenario === 'bad-menu') {
+        // A copy cut short is refused the same way.
+        card.swap(makeDisk(menu.subarray(0, menu.length - 600), files));
+        board.press(100);
+        assert.ok(board.run(3000, () => board.resets === 2 && at(0x033c)), 'Loader stub timeout');
+        checkErrorScreen(bootError);
+        pass('Error screen: truncated EASYSD.PRG');
+      }
+      if (scenario === 'no-card') {
+        const resets = board.resets;
+        board.press(1200);
+        board.run(3000);
+        checkBasic();
+        assert.equal(board.resets, resets + 1);
+        pass('Long SEL from the error screen returns to BASIC');
+      }
+      // Put the fault right; SEL must start the menu.
+      card.present = true;
+      card.failSectors.clear();
+      if (['not-fat', 'missing-menu', 'bad-menu'].includes(scenario)) card.swap(goodDisk());
+      board.press(100);
+      assert.ok(board.run(8000, () => at(sym.INPUT_GET)), 'Menu timeout after the fault was fixed');
+      checkPage(0);
+      pass('SEL retries and starts the menu');
       return board.nmi;
     }
     assert.ok(board.run(4000, () => at(sym.INPUT_GET)), 'Menu timeout');
@@ -191,6 +299,33 @@ function simulate(scenario) {
       assert.ok(board.run(6000, () => at(sym.INPUT_GET)), 'Menu timeout after BASIC');
       checkPage(0);
       pass('Short SEL reloads the menu');
+      return board.nmi;
+    }
+    if (launchErrors) {
+      // Each refused launch must bring the menu back exactly as it was, cursor
+      // on the entry, with the reason on the status line; the session stays up.
+      for (const [row, file, text] of refused) {
+        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+        board.run(100);
+        const screen = Buffer.from(ram.subarray(0x400, 0x400 + 960));
+        const colour = Buffer.from(board.c64.io.subarray(0x800, 0x800 + 960));
+        const resets = board.resets;
+        keyWait(13, 4000);
+        assert.equal(board.resets, resets, file.name + ' launched');
+        assert.ok(board.c64.io[0x11] & 0x10, 'Display left off after ' + file.name);
+        assert.equal(ram[sym.CURRENTROW], row, 'Cursor moved off ' + file.name);
+        const status = screenText(ram, 24, 1, true).slice(3, 37).trim();
+        assert.equal(status, text, file.name);
+        assert.ok(ram.subarray(0x400, 0x400 + 960).equals(screen), 'Menu not redrawn after ' + file.name);
+        assert.ok(board.c64.io.subarray(0x800, 0x800 + 960).equals(colour), 'Colours not redrawn after ' + file.name);
+        pass(file.name + ': ' + status);
+      }
+      // The session survives: the next launch works.
+      while (ram[sym.CURRENTROW] !== 4) keyWait(0x11);
+      key(13);
+      assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Launch timeout');
+      assert.equal(ram[0xc100], Number(files[4].name.slice(4, 6)));
+      pass(files[4].name + ' loaded and executed after the refusals');
       return board.nmi;
     }
     const lastRow = scenario === 'last-row';
@@ -236,8 +371,8 @@ function simulate(scenario) {
 }
 
 try {
-  const scenarios = ['normal', 'late-card', 'missing-menu', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset',
-    'menu-reset', 'menu-sel', 'card-swap'];
+  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset',
+    'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');
   }

@@ -465,7 +465,7 @@ def stage_release_bundle(ctx: Context, preferred_menu_name: str, mode_label: str
     menu_src = _resolve_menu_artifact(ctx, preferred_menu_name)
     shutil.copyfile(menu_src, c64_dir / menu_src.name)
 
-    core_optional = ["warning.prg", "IRQLoaderRom.bin", "FlashLib.h", "defaultmenu.h", "LoaderStub.h"]
+    core_optional = ["booterror.prg", "IRQLoaderRom.bin", "FlashLib.h", "defaultmenu.h", "LoaderStub.h"]
     for name in core_optional:
         src = ctx.build_dir / name
         if src.exists():
@@ -545,6 +545,30 @@ def bin2ardh(input_file: Path, output_file: Path, size_decl: str, var_decl: str)
                 hex_vals.append(f"0x{b:02X}" + ("" if is_last else ","))
             f.write("".join(hex_vals) + "\n")
         f.write("\r\n};")
+
+
+def write_menu_link_header(output_file: Path, menu: dict[str, int], boot_error: dict[str, int]) -> None:
+    """
+    Constants the firmware takes from the C64 builds, so neither side hard-codes
+    the other's layout:
+      MENU_SIGNATURE_OFFSET   file offset of "EASYSD" + version + end in EASYSD.PRG
+      EASYSD_API_VERSION      version the firmware accepts (EasySD.inc)
+      BOOT_ERROR_PATCH_OFFSET file offset of ERROR_CODE, SD_ERROR_CODE, SD_ERROR_DATA
+    """
+    def file_offset(labels: dict[str, int], name: str, base: int = 0x0801) -> int:
+        return labels[name] - base + 2
+
+    patch = file_offset(boot_error, "ERROR_CODE")
+    if [file_offset(boot_error, n) for n in ("SD_ERROR_CODE", "SD_ERROR_DATA")] != [patch + 1, patch + 2]:
+        raise SystemExit("ERROR: BootError.s patch bytes must be ERROR_CODE, SD_ERROR_CODE, SD_ERROR_DATA in a row")
+    lines = [
+        "",
+        f"#define MENU_SIGNATURE_OFFSET {file_offset(menu, 'MENU_SIGNATURE')}",
+        f"#define EASYSD_API_VERSION {menu['EASYSD_API_VERSION']}",
+        f"#define BOOT_ERROR_PATCH_OFFSET {patch}",
+        "",
+    ]
+    output_file.write_text("\r\n".join(lines), encoding="ascii")
 
 
 def create_eprom_loader(input_file: Path, output_file: Path, positions: list[int]) -> None:
@@ -844,17 +868,20 @@ def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_pr
         print(f"[CORE] 64tass: {irq_src.relative_to(ctx.irq_root)}")
         run_cmd([tass, "-c", "-b", str(irq_src), "-o", str(irq_bin), "--labels", str(irq_labels)], cwd=ctx.irq_root)
 
-        warn_src = ctx.irq_root / "Menu" / "WarningMenu" / "Warning.s"
-        warning_prg = ctx.build_dir / "warning.prg"
-        print(f"[CORE] 64tass: {warn_src.relative_to(ctx.irq_root)}")
-        run_cmd([tass, "-c", "--long-branch", str(warn_src), "-o", str(warning_prg), "--labels", str(ctx.sym_dir / "Warning.s.txt")], cwd=ctx.irq_root)
+        err_src = ctx.irq_root / "Menu" / "BootError" / "BootError.s"
+        booterror_prg = ctx.build_dir / "booterror.prg"
+        err_labels = ctx.sym_dir / "BootError.s.txt"
+        print(f"[CORE] 64tass: {err_src.relative_to(ctx.irq_root)}")
+        run_cmd([tass, "-c", "--long-branch", str(err_src), "-o", str(booterror_prg), "--labels", str(err_labels)], cwd=ctx.irq_root)
 
         # Arduino artifact generation
         defaultmenu_h = ctx.build_dir / "defaultmenu.h"
         loaderstub_h = ctx.build_dir / "LoaderStub.h"
 
-        bin2ardh(warning_prg, defaultmenu_h, "data_len", "cartridgeData")
+        bin2ardh(booterror_prg, defaultmenu_h, "bootErrorLen", "bootErrorData")
         bin2ardh(stub_bin, loaderstub_h, "stub_len", "stubData")
+        menu_link_h = ctx.build_dir / "MenuLink.h"
+        write_menu_link_header(menu_link_h, read_64tass_labels(labels), read_64tass_labels(err_labels))
 
         avr_head = ctx.irq_root / "avrincludehead.txt"
         avr_foot = ctx.irq_root / "avrincludefoot.txt"
@@ -865,6 +892,7 @@ def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_pr
             avr_head.read_bytes()
             + defaultmenu_h.read_bytes()
             + loaderstub_h.read_bytes()
+            + menu_link_h.read_bytes()
             + avr_foot.read_bytes()
         )
 
@@ -1309,7 +1337,8 @@ Examples:
     # Options
     p.add_argument("--scenario", choices=["normal", "late-card", "missing-menu", "last-row",
                                           "paging", "long-names", "crt-sel", "crt-reset",
-                                          "menu-reset", "menu-sel", "card-swap", "all"],
+                                          "menu-reset", "menu-sel", "card-swap", "launch-errors",
+                                          "no-card", "not-fat", "bad-menu", "read-error", "all"],
                    default="normal", help="PC harness scenario (default: normal)")
     p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
     p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")

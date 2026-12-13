@@ -59,6 +59,18 @@ CART_ROM_RESTORE .macro
 +	.word 0
 
 	*=$080E
+	JMP MENU_START
+
+; Read by the firmware before it sends this file (OpenMenuFromSdRoot in
+; CartApi.cpp; build.py exports the offset): an EASYSD.PRG from another
+; release, or one cut short, gets the start-up error screen instead.
+MENU_SIGNATURE
+	.enc "none"
+	.text "EASYSD"
+	.byte EASYSD_API_VERSION
+	.word MENU_END			; end address: file size - 2 + $0801
+
+MENU_START
 	LDX #$FB
 	TXS
 	JSR PREINIT
@@ -568,7 +580,11 @@ META_WAV
 META_CVD
 	JSR SETEXT_CVD
 	JMP PLUGIN
-PLUGIN	
+PLUGIN
+	; Every media type runs through /PLUGINS/<EXT>PLUGIN.PRG. The firmware
+	; opens it at launch and answers ERR_PLUGIN_NOT_FOUND when it is not
+	; there; the name is built for every type so SHOW_ERROR can print it.
+	JSR BUILDPLUGINNAME_PRG
 	JSR ISKOA
 	BCS PLUGIN_PRG_PATH
 
@@ -579,41 +595,11 @@ PLUGIN
 	JSR GETCURRENTROW
 	LDY #$00		; flags = 0
 	JSR PROT_InvokeWithIndex
-	BCC KOAPLUGINLAUNCHED
-	JSR PROT_EnableDisplay
-	JMP INPUT_GET
-KOAPLUGINLAUNCHED
-	JMP *
+	BCS LAUNCH_FAILED
+	JMP *			; the firmware resets the C64 into the loader
 
 PLUGIN_PRG_PATH
-	JSR BUILDPLUGINNAME_PRG
-	LDX #<PLUGINNAME
-	LDY #>PLUGINNAME
-	JSR PROT_SetNameZ			
-	LDX #01		; Flags=read
-	JSR PROT_OpenFile
-	BCC PRGPLUGINEXISTS
-	JMP PLUGINMISSING
-
-PLUGINMISSING
-	LDA #$02			; red
-	LDX #<MSG_PLUGIN_MISSING
-	LDY #>MSG_PLUGIN_MISSING
-	JSR STATUS_LINE
-	JSR PROT_EnableDisplay
-	JMP INPUT_GET
-UNKNOWNFILE
-	LDA #$02			; red
-	LDX #<MSG_UNSUPPORTED_FILE
-	LDY #>MSG_UNSUPPORTED_FILE
-	JSR STATUS_LINE
-	JSR PROT_EnableDisplay
-	JMP INPUT_GET
-PRGPLUGINEXISTS	
-	DELAYFRAMES	1	
-	JSR PROT_CloseFile	
-	
-	JSR GETCURRENTROW	
+	JSR GETCURRENTROW
 	JSR PrepareFileNameParameter
 
 	; FILE_PATH_BUF/PATHBUFFER now contains the selected media file's absolute path.
@@ -621,11 +607,19 @@ PRGPLUGINEXISTS
 	LDX #<PLUGINNAME
 	LDY #>PLUGINNAME
 	JSR PROT_SetNameZ
+	JSR PREPARE_LAUNCH_DISPLAY	; clobbers X: load the flags after it
 	LDX #$01
-	JSR PREPARE_LAUNCH_DISPLAY
 	JSR PROT_InvokeWithName
-
+	BCS LAUNCH_FAILED
 	JMP *
+
+UNKNOWNFILE
+	LDA #$02			; red
+	LDX #<MSG_UNSUPPORTED_FILE
+	LDY #>MSG_UNSUPPORTED_FILE
+	JSR STATUS_LINE
+	JSR PROT_EnableDisplay
+	JMP INPUT_GET
 
 PROGRAM
 	JSR PREPARE_LAUNCH_DISPLAY
@@ -633,11 +627,104 @@ PROGRAM
 	JSR GETCURRENTROW
 	LDY #$01		; flags: autorun
 	JSR PROT_InvokeWithIndex
-	BCC SUCCEEDINVOKE
-	JSR PROT_EnableDisplay
-SUCCEEDINVOKE
-	JMP *
+	BCS LAUNCH_FAILED
+	JMP *			; the firmware resets the C64 into the loader
 
+; ------------------------------------------------------------
+; LAUNCH_FAILED
+;   Entered with carry set and A = error code from an invoke. The firmware
+;   refused the launch, so the menu session is still open, but
+;   PREPARE_LAUNCH_DISPLAY has already wiped the screen: redraw the frame,
+;   the header and the cached page, put the cursor back on the chosen
+;   entry and name the failure on the status line.
+; ------------------------------------------------------------
+LAUNCH_FAILED
+	STA LAUNCH_ERROR
+	LDA CURRENTROW			; PRINTPAGE moves CURRENTROW while it draws
+	STA LAUNCH_ROW
+	JSR DISPLAYSCREENGRAPHICS
+	JSR PRINTDIRHEADER
+	JSR PRINTPAGE
+	LDX LAUNCH_ROW
+	JSR SETCURRENTROWHEAD
+	JSR SETARROW
+	LDA LAUNCH_ERROR
+	JSR SHOW_ERROR
+	JSR PROT_EnableDisplay
+	CLI
+	JMP INPUT_GET
+
+; ------------------------------------------------------------
+; SHOW_ERROR
+;   A = error code (PROT_WaitProcessing, carry set). Prints its text in red
+;   on the status line, built in PLUGIN_HEADER: plugin errors append the
+;   plugin file name from PLUGINNAME, unknown codes their value in hex.
+; ------------------------------------------------------------
+SHOW_ERROR
+	STA LAUNCH_ERROR
+	LDX #ERROR_TEXT_COUNT-1
+_se_find
+	CMP ERROR_TEXT_CODES,X
+	BEQ _se_text
+	DEX
+	BNE _se_find			; X = 0: the fallback text
+_se_text
+	LDA ERROR_TEXT_LO,X
+	STA $06
+	LDA ERROR_TEXT_HI,X
+	STA $07
+	LDY #$FF
+_se_copy
+	INY
+	LDA ($06),Y
+	STA PLUGIN_HEADER,Y
+	BNE _se_copy
+	TXA
+	BEQ _se_hex
+	LDA LAUNCH_ERROR
+	CMP #ERR_PLUGIN_NOT_FOUND
+	BEQ _se_plugin
+	CMP #ERR_PLUGIN_DAMAGED
+	BNE _se_show
+_se_plugin
+	LDX #9				; past "/PLUGINS/"
+_se_name
+	LDA PLUGINNAME,X
+	BEQ _se_end
+	CMP #$61			; lowercase extension -> uppercase
+	BCC +
+	AND #$DF
++	STA PLUGIN_HEADER,Y
+	INX
+	INY
+	BNE _se_name
+_se_hex
+	LDA LAUNCH_ERROR
+	LSR
+	LSR
+	LSR
+	LSR
+	JSR _se_digit
+	LDA LAUNCH_ERROR
+	AND #$0F
+	JSR _se_digit
+_se_end
+	LDA #$00
+	STA PLUGIN_HEADER,Y
+_se_show
+	LDA #$02			; red
+	LDX #<PLUGIN_HEADER
+	LDY #>PLUGIN_HEADER
+	JMP STATUS_LINE
+_se_digit
+	CMP #10
+	BCC +
+	ADC #$36			; carry set: 10..15 -> 'A'..'F'
+	BNE ++
++	ORA #$30
++	STA PLUGIN_HEADER,Y
+	INY
+	RTS
 
 ; Prints a 0-terminated string (X=lo, Y=hi) to bottom status line (row 24)
 ; Internal: write string X/Y to bottom line ($07C0), pad remainder with spaces.
@@ -1872,6 +1959,8 @@ DISPLAYSCREENGRAPHICS
 COMMANDBYTE	.BYTE 0
 COMMANDARG  .BYTE 0, 0, 0, 0
 CURRENTROW	.BYTE 0
+LAUNCH_ROW	.BYTE 0		; LAUNCH_FAILED: cursor row of the refused entry
+LAUNCH_ERROR	.BYTE 0		; LAUNCH_FAILED / SHOW_ERROR: error code
 CURSOR_GOTO_LAST .BYTE 0	; 1 = place cursor at last item after page load (UP across page boundary)
 CURPAGENAMELOW	.BYTE <GAMELIST
 CURPAGENAMEHIGH .BYTE >GAMELIST
@@ -1982,29 +2071,69 @@ COLORDATA
 
 ; ------------------------------------------------------------
 ; UI strings (0-terminated)
+;
+; ASCII, which the custom mixed-case charset shows as uppercase; the
+; "screen" encoding would turn them lowercase. SL_WRITE skips the first
+; three bytes (frame columns) and stops at column 37, so a status text has
+; 34 visible characters: STATUSMSG fails the build past that.
 ; ------------------------------------------------------------
-.enc "screen"		; .TEXT strings below use C64 screen code encoding (A=$01, etc.)
-MSG_PATH_TOO_LONG
-	.TEXT "   PATH TOO LONG"
-	.BYTE 0
+.enc "none"
+
+STATUSMSG .macro
+	.cerror len(\1) > 34, "status line text longer than 34 characters: ", \1
+	.text "   ", \1
+	.byte 0
+	.endm
 
 MSG_SD_READ_ERR
-	.TEXT "   SD READ ERROR"
-	.BYTE 0
-
+	#STATUSMSG "SD READ ERROR"
 MSG_CD_ERROR
-	.TEXT "   CD FAILED"
-	.BYTE 0
-
-MSG_PLUGIN_MISSING
-	.TEXT "   PLUGIN MISSING"
-	.BYTE 0
-
-.enc "none"		; ASCII screen bytes for the custom mixed-case charset.
+	#STATUSMSG "CANNOT OPEN THE FOLDER"
 MSG_UNSUPPORTED_FILE
-	.TEXT "   UNSUPPORTED FILE"
-	.BYTE 0
-.enc "none"		; restore default encoding
+	#STATUSMSG "FILE TYPE NOT SUPPORTED"
+
+; SHOW_ERROR texts by error code. Entry 0 is the fallback for codes with no
+; text: the code follows in hex. Plugin errors get the plugin file name
+; (at most "XXXPLUGIN.PRG", 13 characters) appended.
+ERROR_TEXT_CODES
+	.byte 0, ERR_NOT_INITIALIZED, ERR_FILE_NOT_FOUND, ERR_FILE_CANNOT_BE_OPENED
+	.byte ERR_CANT_SEEK, ERR_INVALID_ARGUMENT, ERR_DIR_NOT_FOUND, ERR_INVALID_CONTENT
+	.byte ERR_PLUGIN_NOT_FOUND, ERR_PLUGIN_DAMAGED, ERR_UNSUPPORTED_CRT
+ERROR_TEXT_LO
+	.byte <MSG_ERR_OTHER, <MSG_ERR_NOT_READY, <MSG_ERR_NOT_FOUND, <MSG_ERR_NO_OPEN
+	.byte <MSG_SD_READ_ERR, <MSG_ERR_STALE, <MSG_ERR_NO_FOLDER, <MSG_ERR_CONTENT
+	.byte <MSG_ERR_NO_PLUGIN, <MSG_ERR_BAD_PLUGIN, <MSG_ERR_CRT
+ERROR_TEXT_HI
+	.byte >MSG_ERR_OTHER, >MSG_ERR_NOT_READY, >MSG_ERR_NOT_FOUND, >MSG_ERR_NO_OPEN
+	.byte >MSG_SD_READ_ERR, >MSG_ERR_STALE, >MSG_ERR_NO_FOLDER, >MSG_ERR_CONTENT
+	.byte >MSG_ERR_NO_PLUGIN, >MSG_ERR_BAD_PLUGIN, >MSG_ERR_CRT
+ERROR_TEXT_COUNT = ERROR_TEXT_LO - ERROR_TEXT_CODES
+	.cerror ERROR_TEXT_HI - ERROR_TEXT_LO != ERROR_TEXT_COUNT, "error text tables out of step"
+	.cerror ERROR_TEXT_LO - ERROR_TEXT_CODES != ERROR_TEXT_COUNT, "error text tables out of step"
+
+MSG_ERR_OTHER
+	#STATUSMSG "LAUNCH FAILED, ERROR $"
+	.cerror len("LAUNCH FAILED, ERROR $") + 2 > 34, "fallback text too long for the code"
+MSG_ERR_NOT_READY
+	#STATUSMSG "SD CARD NOT READY"
+MSG_ERR_NOT_FOUND
+	#STATUSMSG "FILE NOT FOUND"
+MSG_ERR_NO_OPEN
+	#STATUSMSG "CANNOT OPEN THE FILE"
+MSG_ERR_STALE
+	#STATUSMSG "FILE LIST OUT OF DATE"
+MSG_ERR_NO_FOLDER
+	#STATUSMSG "FOLDER NOT FOUND"
+MSG_ERR_CONTENT
+	#STATUSMSG "FILE IS DAMAGED OR NOT SUPPORTED"
+MSG_ERR_NO_PLUGIN
+	#STATUSMSG "PLUGIN MISSING: "
+	.cerror len("PLUGIN MISSING: ") + 13 > 34, "plugin text too long for the name"
+MSG_ERR_BAD_PLUGIN
+	#STATUSMSG "PLUGIN DAMAGED: "
+	.cerror len("PLUGIN DAMAGED: ") + 13 > 34, "plugin text too long for the name"
+MSG_ERR_CRT
+	#STATUSMSG "CRT TYPE NOT SUPPORTED"
 
 ; Protocol scratch buffer used by PROT_GetCurrentPath.
 PLUGIN_HEADER
@@ -2027,5 +2156,7 @@ _sd_inner
 ; LOAD_CUSTOM_CHARSET copies this to $3800-$3FFF (VIC bank 0, slot 7) at startup.
 CUSTOM_CHARSET
 	.binary "mixed case chars.bin"
+MENU_END
+	.cerror * > $3800, "menu overlaps the charset copy at $3800"
 
 	
