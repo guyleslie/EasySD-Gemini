@@ -54,6 +54,10 @@ void releasePageSelectPins() {
 #define BIT_GAP_ZERO_US  450   // below this: bit value 0
 #define BIT_GAP_ONE_US   700   // above this: bit value 1 (between = invalid)
 #define BIT_GAP_MAX_US  1000   // longer: gap between bytes, resynchronise
+// Polled decoding (before IN_TRANSMISSION) waits this long for the first edge
+// of the next bit. PROT_SendBit leaves ~1830 cycles between bits: 1.85 ms, and
+// up to 2.03 ms with the screen on, when badlines take 43 cycles per 8 lines.
+#define BIT_NEXT_WAIT_US 4000
 
 static void CartInterface::ReceiveInterrupt() {
     lastInterruptTime = interruptTime;
@@ -167,6 +171,9 @@ uint8_t CartInterface::ReceiveHandler() {
         case IDENTIFIER_2_OK :
         if (currentByte == IDENTIFIER_3) {
           receiveState = IDENTIFIER_3_OK;
+          // A plugin sets itself up before its first command: CvdPlayer
+          // takes ~135 ms. Give it the whole stale timeout from here.
+          identifierStateChangeMs = millis();
         } else {
           receiveState = IDLE;  // wrong byte — restart
         }
@@ -202,11 +209,19 @@ uint8_t CartInterface::ReceiveHandler() {
     unsigned long waitStart = micros();
     while(bitState >= BIT_ZERO_END) {
       if (receiveState == IN_TRANSMISSION) break;
-      if ((unsigned long)(micros() - waitStart) > 2000UL) {
+      if ((unsigned long)(micros() - waitStart) > BIT_NEXT_WAIT_US) {
+        // No next bit within a bit gap. After a whole byte that is a slow
+        // sender, not an abort: a plugin does its own setup between
+        // PROT_StartTalking and its first command (WavPlayer recovers the
+        // media path there, ~2.3 ms). Keep the identifier progress; the next
+        // edge starts a bit. The stale-identifier guard above still drops a
+        // handshake that never continues. Within a byte, start over.
         bitState = BIT_STARTED;
-        bitMask = 1;
-        currentByte = 0;
-        receiveState = IDLE;
+        if (bitMask != 1) {
+          bitMask = 1;
+          currentByte = 0;
+          receiveState = IDLE;
+        }
         break;
       }
     }
