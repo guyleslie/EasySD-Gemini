@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 28042 / 30720 B (91%, 2678 B free) | 1560 / 2048 B (488 B free) |
-| debug | 29920 / 30720 B (97%, 800 B free) | 1564 / 2048 B (484 B free) |
+| release | 28042 / 32768 B (85%, 4726 B free) | 1560 / 2048 B (488 B free) |
+| debug | 29920 / 32768 B (91%, 2848 B free) | 1564 / 2048 B (484 B free) |
 
 `python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
 PRG/KOA/WAV/CVD plugins.
@@ -52,9 +52,9 @@ debug profile compiles out (`LOG_ENABLE_RAW=0`). So `Unknown cmd` never shows
 the command byte, `chdir FAILED:` never shows the name, `RD` never shows the
 page index. That is the main reason the log does not help.
 
-Budget: 800 B free since the error screens (B10), estimated cost 700-1000 B.
-That no longer fits safely. Find savings first, for example by trimming the
-boot error texts or by dropping log sites that the rework replaces anyway.
+Budget: 2848 B free. The 800 B measured after the error screens (B10) was
+against the Nano board's 30720 B cap, which reserves 2 KB for a bootloader
+EasySD does not have; `build.py` now builds against the full 32 KB.
 
 - **2.1 Make values first-class.** Typed emitters sharing one backend function,
   for example `LOGS(cat, "msg", str)` and `LOGN(cat, "msg", num)`, so every line

@@ -955,6 +955,14 @@ def build_plugins(ctx: Context, *, ensure_core_prereq: bool = True) -> None:
 
 ARDUINO_FQBN = "arduino:avr:nano:cpu=atmega328"  # Arduino Nano (ATmega328P)
 
+# The Nano board definition caps the sketch at 30720 B because it reserves the
+# top 2 KB (BOOTSZ=01, $7800-$7FFF) for Optiboot. EasySD never runs a
+# bootloader (see arduino_upload_isp): the ISP flash write chip-erases first,
+# which also clears the stock Nano lock bits (0x0F) that would otherwise block
+# LPM reads of that area, and hfuse 0xDB leaves BOOTRST unprogrammed so the
+# reset vector is $0000. The whole 32 KB is application flash.
+ARDUINO_FLASH_MAX = 32768
+
 
 def arduino_setup(ctx: Context) -> None:
     """One-time Arduino-CLI setup: install boards and libraries"""
@@ -1036,6 +1044,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         "--verbose",
         "--build-path", str(build_path),
         "--libraries", str(project_libs_dir),
+        "--build-property", f"upload.maximum_size={ARDUINO_FLASH_MAX}",
     ]
 
     # Keep HardwareSerial buffers small in every firmware profile. The release
@@ -1205,6 +1214,10 @@ def arduino_upload_isp(ctx: Context, sck_period: int = 10, debug_mode: bool = Fa
     print(f"  DEBUG_SERIAL: {'ON' if debug_mode else ('RELEASE_LOG' if release_log else 'OFF')}")
     print("="*70)
 
+    # No -D here: avrdude's automatic chip erase before a flash write is what
+    # resets the lock bits. A chip that still had the stock Nano lock bits
+    # (0x0F) would refuse LPM reads from the top 2 KB, which ARDUINO_FLASH_MAX
+    # hands to the application.
     run_cmd(
         [
             str(avrdude_exe),

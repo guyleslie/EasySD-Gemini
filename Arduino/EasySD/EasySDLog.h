@@ -18,7 +18,7 @@
  * CATEGORIES: SYS, SD, DIR, FILE, PROTO, PRG, ERR
  * Override LOG_ENABLE_* before including this header to select categories.
  *
- * FLASH BUDGET NOTES (ATmega328P, 30.7 KB):
+ * FLASH BUDGET NOTES (ATmega328P, 32 KB):
  *   - The "[LEVEL][CAT] " tag is emitted from one shared PROGMEM table
  *     (easysdLogLine) instead of being baked into every message literal, where
  *     it would cost 12 flash bytes per call site.

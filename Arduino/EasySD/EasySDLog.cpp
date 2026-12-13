@@ -3,7 +3,7 @@
 // Why not HardwareSerial: the silent release build does not link it at all, so
 // every byte of it is a debug-build-only cost -- Print vtable, USART RX/UDRE
 // ISRs, both ring buffers and the 47-byte Serial object. A debug build on a
-// 30.7 KB ATmega328P cannot afford that. Polled TX also removes the last UART
+// 32 KB ATmega328P cannot afford that. Polled TX also removes the last UART
 // interrupt source, so logging can never perturb the IO2 pulse decoder.
 //
 // Why the shared tag table: every line starts with a 12-byte "[LEVEL][CAT] "
