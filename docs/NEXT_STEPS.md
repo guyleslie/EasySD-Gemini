@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 28076 / 32768 B (85%, 4692 B free) | 1560 / 2048 B (488 B free) |
-| debug | 31384 / 32768 B (95%, 1384 B free) | 1564 / 2048 B (484 B free) |
+| release | 28034 / 32768 B (85%, 4734 B free) | 1555 / 2048 B (493 B free) |
+| debug | 31348 / 32768 B (95%, 1420 B free) | 1559 / 2048 B (489 B free) |
 
 The debug image is above the Nano's 30720 B board limit and only runs when
 flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
@@ -128,14 +128,32 @@ each of which alone stops playback:
   button, and with /EXROM low a reset booted the ROML loader. `StreamStop()`
   leaves the stream for both; `loop()` then handles them as usual.
 
-Still open, measured in the harness: 9-11 of 3500 samples (~0.3%) arrive one
-sample late, or half-updated in DigiMax mode, because the `/IO2` ISR sometimes
-waits behind the Timer0 (`millis()`) ISR and sets the page after the C64 has
-read it, 6 us after the strobe. The collisions recur every ~19.5 ms (Timer0
-1.024 ms against the 91.35 us sample period), so expect a faint ~51 Hz click.
-Options: a hand-written INT1 handler instead of `attachInterrupt()`, whose
-wrapper alone costs ~3 us; or Timer0 off during the stream, which also stops
-the `millis()` timeouts SdFat relies on.
+Late samples, fixed after the above: 9-11 of 3500 samples (~0.3%) arrived one
+sample late, or half-updated in DigiMax mode, every ~19.5 ms (a faint ~51 Hz
+click). The C64 read the page 6 cycles after its `$DF00` strobe (6.1 us), and
+an `/IO2` edge that came in during the Timer0 (`millis()`) ISR waited for it:
+~98 AVR cycles, the whole 6 us, before the `attachInterrupt()` wrapper took
+another ~60. Two changes, each needed:
+
+- **Hand-written INT1 vector** (`CartInterface.cpp`). The next byte waits as
+  PIND/PINC toggle masks in GPIOR1/GPIOR2; the page changes 7-9 cycles into
+  the vector. One vector serves both uses of `/IO2`, GPIOR0 bit 0 selects.
+  Worst case in the harness: page set 6.7 us after the strobe, down from 9.4.
+- **WavPlayer reads later.** The register save and the CIA acknowledge moved
+  between the strobe and the ROML read: 15 cycles in SID mode, 10 in DigiMax
+  mode, with no cycles added to the handler.
+
+The harness now requires every sample exact and prints the worst page delay.
+It runs the AVR interrupt response in 2 cycles instead of 4, so the hardware
+delay is a few cycles longer; DigiMax keeps ~3 us of its 10 us.
+
+The new timing also showed an old response race, independent of the stream:
+the AVR puts a page on the lines in two halves (PORTD, then PORTC, 0.3 us
+apart), and `PROT_WaitProcessing` took the first non-zero read. For the codes
+with both nibbles set ($11-$14: damaged file, missing or damaged plugin,
+unsupported CRT) that read can be half the code, about 4% of the time: the
+menu then shows `LAUNCH FAILED, ERROR $10`. `PROT_WaitProcessing` now reads an
+error code twice; the firmware holds it for 1 ms.
 
 Hardware acceptance: SOUND.WAV in both modes, SEL back to the menu, the C64
 reset button back to BASIC; a CVD to its end, then SEL to the menu.
