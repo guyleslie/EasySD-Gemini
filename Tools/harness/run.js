@@ -278,6 +278,11 @@ function simulate(scenario) {
     const footer = ram.toString('latin1', 0x7c3, 0x7e5).trim();
     assert.match(footer, /^MCU SRAM:\d+B C64 STK: *\d+B FREE$/);
     pass('IO2 handshake, sorted directory, ' + footer);
+    if (board.traces.length) {
+      // TRACE_BOOT, then TransferMenu: start, burst, done, session open.
+      assert.deepEqual(board.traces, [1, 2, 3, 4, 5], 'TRACE markers ' + board.traces.join(','));
+      pass('TRACE markers: boot, menu start, burst, done, session');
+    }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
       board.run(200);
       assert.ok(board.c64.exrom, 'Idle menu session without cartridge');

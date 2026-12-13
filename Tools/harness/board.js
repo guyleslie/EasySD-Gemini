@@ -64,6 +64,26 @@ export class Board {
     };
     c.addListener(mapPage);
     d.addListener(mapPage);
+    // Debug firmware TRACE pin (D0): a marker is a group of 1 us pulses, and a
+    // group ends when D0 stays low for 20 us. Release firmware never drives D0.
+    this.traces = [];
+    let traceHigh = false, tracePulses = 0, traceFall = 0;
+    d.addListener(() => {
+      const high = d.pinState(0) === PinState.High;
+      if (high === traceHigh) return;
+      traceHigh = high;
+      if (high) {
+        tracePulses++;
+        return;
+      }
+      const fall = ++traceFall;
+      avr.addClockEvent(() => {
+        if (fall !== traceFall) return;
+        this.traces.push(tracePulses);
+        this.log('TRACE ' + tracePulses);
+        tracePulses = 0;
+      }, 20 * (AVR_HZ / 1_000_000));
+    });
     let previousNmi = false;
     b.addListener(() => {
       const csLow = b.pinState(2) === PinState.Low;

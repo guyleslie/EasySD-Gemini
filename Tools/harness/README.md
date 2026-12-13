@@ -22,7 +22,7 @@ A mappában a `kernal-901227-03.bin`, `basic-901226-01.bin` és `chargen-901225-
 
 ## Fejlesztés közben
 
-A `harness` cél újrafordítja a menüt, a ROML betöltőt, a beépített hibaképernyőt és a Nano firmware-t. A teszt HEX-fájlja az `EasySD/build/harness/` mappába kerül, az ISP feltöltési csomag változatlan marad. A `--debug` a firmware soros naplózását kapcsolja be. A `--trace` megjeleníti a szimulált időt, a SEL és RESET eseményeket, a fontosabb C64 programcímeket, a küldött parancsbájtokat és az elérhető UART-naplót.
+A `harness` cél újrafordítja a menüt, a ROML betöltőt, a beépített hibaképernyőt és a Nano firmware-t. A teszt HEX-fájlja az `EasySD/build/harness/` mappába kerül, az ISP feltöltési csomag változatlan marad. A `--debug` a firmware soros naplózását kapcsolja be. A `--trace` megjeleníti a szimulált időt, a SEL és RESET eseményeket, a fontosabb C64 programcímeket, a küldött parancsbájtokat és az elérhető UART-naplót. Debug firmware-nél a D0 TRACE impulzuscsoportjait is (`TRACE n`), és minden esetben ellenőrzi, hogy az első menü 1, 2, 3, 4, 5 sorrendben jelzett.
 
 | `--scenario` | Ellenőrzés |
 |---|---|
