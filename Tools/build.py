@@ -1350,7 +1350,8 @@ Examples:
     p.add_argument("--scenario", choices=["normal", "late-card", "missing-menu", "last-row",
                                           "paging", "long-names", "crt-sel", "crt-reset",
                                           "menu-reset", "menu-sel", "card-swap", "launch-errors",
-                                          "no-card", "not-fat", "bad-menu", "read-error", "all"],
+                                          "no-card", "not-fat", "bad-menu", "read-error",
+                                          "wav", "wav-digimax", "cvd", "all"],
                    default="normal", help="PC harness scenario (default: normal)")
     p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
     p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")
@@ -1382,6 +1383,7 @@ def main(argv: Sequence[str]) -> int:
         # Keep test HEX files separate from the ISP --use-existing artifact.
         out = ctx.build_dir / "harness"
         build_core(ctx, build_arduino=True, arduino_debug=int(args.debug), menu_prg_name="easysd.prg")
+        build_plugins(ctx, ensure_core_prereq=False)  # the media scenarios put them in /PLUGINS
         arduino_compile(ctx, debug_mode=args.debug, output_dir=out, cache_size=False)
         cmd = [node, harness / "run.js", "--scenario", args.scenario]
         if args.trace:

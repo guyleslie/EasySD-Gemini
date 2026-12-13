@@ -51,6 +51,39 @@ function cartridge(size = 8192) {
   return crt;
 }
 
+// Deterministic noise: a byte slipped or repeated anywhere in a stream shows.
+function noise(length, seed) {
+  const bytes = Buffer.alloc(length);
+  let x = seed;
+  for (let i = 0; i < length; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    bytes[i] = x >>> 24;
+  }
+  return bytes;
+}
+
+// 8-bit unsigned mono PCM; the plugin seeks past the 44-byte header.
+function wav(samples) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF');
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(11025, 24);
+  header.writeUInt32LE(11025, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
+// Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
+const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD' };
+const WAV_SAMPLES = 3000, CVD_BLOCKS = 20, CVD_BLOCK = 400;
+
 // Start-up failures: the firmware sends the embedded error screen
 // (BootError.s) on SEL. code = BOOT_ERR_* in CartApi.h.
 const BOOT_ERRORS = {
@@ -111,6 +144,18 @@ function simulate(scenario) {
     [3, { name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
   ];
   if (launchErrors) files.splice(0, 4, ...refused.map(([, file]) => file));
+  const media = MEDIA[scenario];
+  const sound = noise(WAV_SAMPLES, 1);
+  const video = noise(CVD_BLOCKS * CVD_BLOCK, 2);
+  if (media) {
+    // Directories list first, so the media sit on rows 1 and 2.
+    const plugin = name => readFileSync(join(build, 'plugins', name.toLowerCase()));
+    files = [
+      { name: 'PLUGINS', files: ['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG'].map(name => ({ name, bytes: plugin(name) })) },
+      { name: 'SOUND.WAV', bytes: wav(sound) },
+      { name: 'VIDEO.CVD', bytes: video },
+    ];
+  }
   if (scenario === 'long-names') {
     files[20].name = 'THE LONG GAME 01 - INTRO.PRG';
     files[21].name = 'THE LONG GAME 01 - MUSIC.PRG';
@@ -141,9 +186,9 @@ function simulate(scenario) {
     assert.equal(ram[sym.PAGECOUNT], Math.ceil(files.length / 21));
     for (let i = 0; i < count; i++) {
       const offset = sym.DIRLOAD + 2 + i * 32;
-      const { name } = files[index * 21 + i];
-      assert.equal(ram.toString('latin1', offset, offset + 31).split('\0')[0], name.slice(0, 31));
-      assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + name.slice(-3)]);
+      const file = files[index * 21 + i];
+      assert.equal(ram.toString('latin1', offset, offset + 31).split('\0')[0], file.name.slice(0, 31));
+      assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + (file.files ? 'DIR' : file.name.slice(-3))]);
     }
   }
   // The embedded error screen, byte-exact apart from the three patched bytes.
@@ -283,6 +328,103 @@ function simulate(scenario) {
       assert.deepEqual(board.traces, [1, 2, 3, 4, 5], 'TRACE markers ' + board.traces.join(','));
       pass('TRACE markers: boot, menu start, burst, done, session');
     }
+    if (media) {
+      const row = files.findIndex(file => file.name === media);
+      while (ram[sym.CURRENTROW] !== row) keyWait(0x11);
+      key(13);
+    }
+    // A short SEL from a plugin: TransferMenu() resets the C64 into a fresh
+    // menu. Debug firmware: menu start, burst, done, session open.
+    function checkSelToMenu(via) {
+      const traces = board.traces.length;
+      board.press(100);
+      assert.ok(board.run(4000, () => at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+      checkPage(0);
+      if (traces) assert.deepEqual(board.traces.slice(traces), [2, 3, 4, 5], 'TRACE markers after ' + via);
+      pass(via + ' reloads the menu');
+    }
+    if (scenario.startsWith('wav')) {
+      const ws = symbols('wavplugin.txt');
+      assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'WAV plugin mode selector timeout');
+      const path = ram.toString('latin1', ws.MEDIAPATH_BUF, ws.MEDIAPATH_BUF + 64).split('\0')[0];
+      assert.equal(path, '/' + media);
+      pass('WAVPLUGIN.PRG running, media ' + path);
+      const digimax = scenario === 'wav-digimax';
+      if (digimax) {
+        key(0x11);
+        assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
+      }
+      key(13);
+      assert.ok(board.run(2000, () => at(digimax ? ws.PlayDigimax : ws.PlayRoutine)), 'Playback IRQ never ran');
+      // SID mode puts the upper nibble on $D418, DigiMax the whole byte on
+      // $DD01. Past the end of the file the firmware pads with $80.
+      const log = digimax ? board.c64.portB : board.c64.sid;
+      const first = log.length;
+      board.run((WAV_SAMPLES + 500) * 90 / 985.248);
+      const out = log.slice(first).filter(w => digimax || w[1] === 0x18);
+      const expect = i => (i < WAV_SAMPLES ? sound[i] : 0x80) >> (digimax ? 0 : 4);
+      assert.ok(out.length >= WAV_SAMPLES + 400, 'Playback stopped after ' + out.length + ' samples');
+      // A sample the AVR puts on the page lines after the C64 read it shows
+      // up as the previous one again, or half-way: SetPage() writes the high
+      // nibble (PORTD) before the low one (PORTC). Anything else is a broken
+      // stream.
+      let late = 0;
+      out.forEach(([, ...w], i) => {
+        const value = w.at(-1);
+        if (value === expect(i)) return;
+        const previous = expect(i - 1), mixed = (expect(i) & 0xf0) | (previous & 15);
+        assert.ok(value === previous || (digimax && value === mixed), 'Sample ' + i + ' corrupt: $' +
+          value.toString(16) + ', expected $' + expect(i).toString(16));
+        late++;
+      });
+      assert.ok(late <= out.length / 100, late + ' late samples');
+      // CIA1 timer A: 90 cycles per sample, 10947 Hz. The first frames still
+      // have the screen, and so badlines, on.
+      const gaps = out.slice(401).map((w, i) => w[0] - out[i + 400][0]);
+      assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + Math.min(...gaps) + '-' + Math.max(...gaps));
+      const mean = (out.at(-1)[0] - out[400][0]) / (out.length - 401);
+      assert.ok(Math.abs(mean - 90) < 0.01, 'Mean sample period ' + mean);
+      pass(out.length + ' samples in order at 90 cycles, ' + late + ' late, then $80 padding' +
+        (digimax ? ' (DigiMax)' : ' (SID)'));
+      if (digimax) {
+        // The C64 reset button: the cartridge must be hidden before the KERNAL looks.
+        const traces = board.traces.length;
+        board.externalReset(50);
+        board.run(3000);
+        checkBasic();
+        if (traces) assert.deepEqual(board.traces.slice(traces), [9], 'TRACE markers after the C64 reset');
+        pass('C64 reset during playback returns to BASIC');
+      } else {
+        checkSelToMenu('SEL during playback');
+      }
+      return board.nmi;
+    }
+    if (scenario === 'cvd') {
+      const cs = symbols('cvdplugin.txt');
+      // NMI_000 is 400 unrolled LDA $DF00 / LDA $80AB / STA $A000+n, then RTS.
+      const rts = cs.NMI_000 + CVD_BLOCK * 9;
+      const received = [];
+      const fetch = cpu.onFetch;
+      cpu.onFetch = pc => {
+        if (pc === rts) received.push(Buffer.from(ram.subarray(0xa000, 0xa000 + CVD_BLOCK)));
+        if (fetch) fetch(pc);
+      };
+      const done = () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT);
+      assert.ok(board.run(15000, done), 'CVD playback timeout after ' + received.length + ' blocks');
+      cpu.onFetch = fetch;
+      assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open ' + media);
+      assert.equal(received.length, CVD_BLOCKS);
+      received.forEach((block, k) => {
+        const index = block.findIndex((byte, i) => byte !== video[k * CVD_BLOCK + i]);
+        assert.equal(index, -1, 'Block ' + k + ' differs at byte ' + index);
+      });
+      pass(CVD_BLOCKS + ' NI stream blocks byte-exact, player at its end');
+      // The stream is closed; the cartridge must be hidden again.
+      board.run(500);
+      assert.equal(board.c64.exrom, false, 'Cartridge visible after the NI stream');
+      checkSelToMenu('SEL after playback');
+      return board.nmi;
+    }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
       board.run(200);
       assert.ok(board.c64.exrom, 'Idle menu session without cartridge');
@@ -377,7 +519,7 @@ function simulate(scenario) {
 
 try {
   const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset',
-    'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS)];
+    'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');
   }

@@ -20,6 +20,7 @@ function writeLongName(disk, offset, name, alias) {
   return offset;
 }
 
+// files: { name, bytes } for a file, { name, files } for a subdirectory.
 export function makeDisk(menu, files) {
   const sectors = 8192, fatSize = 32, rootSize = 16;
   const disk = Buffer.alloc(sectors * 512);
@@ -37,31 +38,52 @@ export function makeDisk(menu, files) {
   disk.writeUInt16LE(0xaa55, 510);
   const fat = disk.subarray(512, (1 + fatSize) * 512);
   fat.writeUInt32LE(0xfffffff8);
-  const root = 512 + 2 * fat.length;
-  const data = root + rootSize * 512;
-  let next = 2, offset = root;
-  function add(name, bytes, attr = 0x20) {
+  const rootStart = 512 + 2 * fat.length;
+  const data = rootStart + rootSize * 512;
+  let next = 2;
+  // Chain clusters for bytes and copy them in; returns the first cluster.
+  function store(bytes) {
     const start = next;
     const end = start + Math.ceil(bytes.length / 512);
     if (!bytes.length || end > fat.length / 2) throw Error('Invalid fixture size');
     for (; next < end; next++) {
       fat.writeUInt16LE(next + 1 === end ? 0xffff : next + 1, next * 2);
     }
-    const [stem, ext] = name.split('.');
-    const alias = (stem.length > 8 ? 'LONG' + String(start).padStart(4, '0') : stem.padEnd(8)) + ext;
-    if (stem.length > 8) offset = writeLongName(disk, offset, name, alias);
-    if (offset >= data) throw Error('Fixture root directory overflow');
-    disk.write(alias, offset);
-    disk[offset + 11] = attr;
-    disk.writeUInt16LE(start, offset + 26);
-    disk.writeUInt32LE(bytes.length, offset + 28);
-    offset += 32;
     disk.set(bytes, data + (start - 2) * 512);
+    return start;
   }
-  if (menu) add('EASYSD.PRG', menu, 0x22); // hidden
-  for (let i = files.length - 1; i >= 0; i--) {
-    add(files[i].name, files[i].bytes);
+  function entry(dir, name, start, size, attr) {
+    const [stem, ext = ''] = name.split('.');
+    const alias = name.startsWith('.') ? name.padEnd(11)
+      : (stem.length > 8 ? 'LONG' + String(start).padStart(4, '0') : stem.padEnd(8)) + ext.padEnd(3);
+    if (stem.length > 8) dir.offset = writeLongName(disk, dir.offset, name, alias);
+    if (dir.offset >= dir.end) throw Error('Fixture directory overflow');
+    disk.write(alias, dir.offset);
+    disk[dir.offset + 11] = attr;
+    disk.writeUInt16LE(start, dir.offset + 26);
+    disk.writeUInt32LE(size, dir.offset + 28);
+    dir.offset += 32;
   }
+  function add(dir, file, parent) {
+    if (!file.files) {
+      entry(dir, file.name, store(file.bytes), file.bytes.length, 0x20);
+      return;
+    }
+    // 16 entries per cluster: ".", "..", then each name with its long-name records.
+    const slots = file.files.reduce((n, { name }) =>
+      n + 1 + (name.split('.')[0].length > 8 ? Math.ceil(name.length / 13) : 0), 2);
+    const clusters = Math.ceil(slots / 16);
+    const start = store(Buffer.alloc(clusters * 512));
+    const sub = { offset: data + (start - 2) * 512 };
+    sub.end = sub.offset + clusters * 512;
+    entry(sub, '.', start, 0, 0x10);
+    entry(sub, '..', parent, 0, 0x10);
+    for (const child of file.files) add(sub, child, start);
+    entry(dir, file.name, start, 0, 0x10);
+  }
+  const root = { offset: rootStart, end: data };
+  if (menu) entry(root, 'EASYSD.PRG', store(menu), menu.length, 0x22); // hidden
+  for (let i = files.length - 1; i >= 0; i--) add(root, files[i], 0);
   disk.set(fat, 512 + fat.length);
   return disk;
 }
