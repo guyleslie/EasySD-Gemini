@@ -93,8 +93,8 @@ relative to reset and EXROM, and one that completes but is never launched.
 Only after step 3. The working KoalaDisplayer returns through an
 Arduino-driven re-invoke with `RestorePathIfProvided` (`CartApi.cpp:1049`),
 while WavPlayer and CvdPlayer return through `COMMAND_EXIT_TO_MENU` into
-`TransferMenu()` (`CartApi.cpp:1815`), which calls `dirFunc.ReInit()` and
-`Prepare()` and therefore also drops the current directory. Unifying the two
+`TransferMenu()`, which calls `dirFunc.ReInit()` and therefore also drops the
+current directory. Unifying the two
 paths on the Koala-style return is the likely fix.
 
 ---
@@ -218,25 +218,14 @@ now a fairer place to observe the symptom.
 
 ## Backlog, ranked (from the 2026-09-26 audit)
 
-- **B1 — Directory sort key truncation (correctness). REPRODUCED.**
-  `DirSortSlot.key` (now in `DirSort.h`) holds only the first 15 characters of
-  the LFN, but the watermark filter compares full names. `python Tools/build.py
-  test` demonstrates the consequence: with two files named
-  `MEGAGAME PART 01 - INTRO.PRG` and `MEGAGAME PART 01 - MUSIC.PRG`, pass 1 sees
-  one key and keeps whichever the directory happens to list first; the other is
-  then filtered out as "already sent" and **never appears in the menu at all**.
-  The same directory in the other on-disk order lists correctly, which is why
-  this has been so hard to pin down — and why five revert/restore commits went
-  through this area without finding it.
-  Fix sketch: when two keys compare equal, resolve the tie on the full name
-  (`GetLFNByDirIdx`) instead of on arrival order. That costs SD reads only on
-  actual collisions. Needs hardware verification, so it is not done yet.
-- **B2 — Page rebuild cost.** A non-sequential page request rescans pages
-  `0..startPage-1`, each a full directory iteration plus `GetLFNByDirIdx`
-  (`CartApi.cpp:663-717`). Noticeable above ~200 entries. Measure, then bound it.
-- **B3 — 16-bit size arithmetic.** `int menu_data_length = workingFile.size()`
-  (`CartApi.cpp:1833`) overflows above 32 KB. The menu is 11 KB today, so this is
-  latent; the fix is one `long`.
+- **B1 — Directory sort key truncation. Fixed in PC tests.** Equal 15-byte
+  prefixes trigger an indexed read of the 31-byte preview. Equal previews
+  use FAT order. Verify on a physical card with long filenames.
+- **B2 — Page rebuild cost.** The firmware caches 16 page boundaries by
+  FAT index and replays from the nearest available earlier boundary on a miss.
+  Repeated backward paging and launching row 21 are covered by the PC harness.
+  Measure cache misses in large directories on real hardware.
+- **B3 — Menu length.** `TransferMenu()` already uses a 32-bit file size.
 - **B4 — Regression safety net. STARTED.** `python Tools/build.py test` compiles
   and runs `Tests/*_test.cpp` on the host with any g++ on PATH. `DirSort.h` holds
   the extracted display-order primitives, included by both `CartApi.cpp` and the

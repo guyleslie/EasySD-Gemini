@@ -15,8 +15,10 @@
 
 #include "../Arduino/EasySD/DirSort.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -24,8 +26,6 @@
 
 static int g_failures = 0;
 static int g_checks = 0;
-static int g_knownBugs = 0;
-
 static void expect(bool cond, const char* what) {
   ++g_checks;
   if (!cond) {
@@ -51,18 +51,6 @@ static void expectEq(const std::vector<std::string>& got,
   printList("got: ", got);
 }
 
-// A defect that is known and deliberately not fixed yet: reported, not counted
-// as a failure, so the suite stays green until someone fixes it on purpose.
-static void knownBug(bool bugStillPresent, const char* id, const char* what) {
-  ++g_knownBugs;
-  std::printf("  %s  %s: %s\n",
-              bugStillPresent ? "KNOWN BUG" : "FIXED?   ", id, what);
-  if (!bugStillPresent) {
-    std::printf("        This no longer reproduces. If that was intentional, turn this\n");
-    std::printf("        case into a normal expectation and drop the knownBug() wrapper.\n");
-  }
-}
-
 // ---------------------------------------------------------------- the model
 
 struct Entry {
@@ -70,35 +58,32 @@ struct Entry {
   bool isDir;
 };
 
-// One page, exactly as the firmware builds it.
-//   pass 1: single forward scan over the directory in on-disk order, keeping
-//           the 'cap' smallest entries greater than the watermark, compared by
-//           a 15-character truncated key;
-//   pass 2: each slot retrieves its FULL name by dirIdx, transmits it, and the
-//           watermark becomes that full name.
+// Match the firmware's 31-byte previews and FAT-index tie break.
 static std::vector<std::string> collectPage(const std::vector<Entry>& dir,
                                             std::string& wmName,
-                                            uint8_t& wmIsDir,
+                                            uint8_t& wmIsDir, uint16_t& wmIdx,
                                             uint8_t cap) {
   std::vector<DirSortSlot> slots(cap);
   uint8_t numSlots = 0;
 
   for (uint16_t i = 0; i < dir.size(); ++i) {
-    const char* name = dir[i].name.c_str();
+    const std::string name = dir[i].name.substr(0, 31);
     const uint8_t isDir = dir[i].isDir ? 1 : 0;
-    if (std::strcmp(name, "..") == 0) continue;
-    if (cmpDirEntry(isDir, name, wmIsDir, wmName.c_str()) <= 0) continue;
-    char key[16];
-    std::strncpy(key, name, 15);
-    key[15] = '\0';
-    sortSlotInsert(slots.data(), numSlots, cap, key, i, isDir);
+    if (name == "..") continue;
+    if (compareIndexed(isDir, name.c_str(), i, wmIsDir, wmName.c_str(), wmIdx) <= 0) continue;
+    const bool ok = sortSlotInsert(slots.data(), numSlots, cap, name.c_str(), i, isDir,
+        [&](uint16_t idx, char* out) {
+          std::strcpy(out, dir.at(idx).name.substr(0, 31).c_str());
+          return true;
+        });
+    if (!ok) { expect(false, "unexpected sort failure"); return {}; }
   }
-
   std::vector<std::string> sent;
   for (uint8_t i = 0; i < numSlots; ++i) {
     const Entry& e = dir[slots[i].dirIdx];
     sent.push_back(e.name);
-    wmName = e.name;
+    wmName = e.name.substr(0, 31);
+    wmIdx = slots[i].dirIdx;
     wmIsDir = e.isDir ? 1 : 0;
   }
   return sent;
@@ -109,8 +94,9 @@ static std::vector<std::string> pageThrough(const std::vector<Entry>& dir, uint8
   std::vector<std::string> all;
   std::string wmName;
   uint8_t wmIsDir = 1;   // firmware starts with an empty name and isDir = 1
-  for (;;) {
-    std::vector<std::string> page = collectPage(dir, wmName, wmIsDir, pageSize);
+  uint16_t wmIdx = 0;
+  while (all.size() <= dir.size()) {
+    std::vector<std::string> page = collectPage(dir, wmName, wmIsDir, wmIdx, pageSize);
     if (page.empty()) break;
     all.insert(all.end(), page.begin(), page.end());
   }
@@ -176,12 +162,7 @@ static void test_page_size_one() {
   expectEq(pageThrough(dir, 1), expectedOrder(dir), "one entry per page still covers all");
 }
 
-// B1: the sort key is the first 15 characters of the name, but the watermark
-// filter compares full names. Two entries sharing a 15-character prefix are
-// therefore equal to pass 1 and distinct to the filter, so which one survives
-// page 0 depends on the physical directory order.
-//
-// "MEGAGAME PART 0" is the first 15 characters of both names below.
+// Both disk orders must keep every entry when the first 15 bytes match.
 static void test_b1_truncated_key_collision() {
   std::printf("B1 - 15-character key collision at a page boundary\n");
 
@@ -202,22 +183,37 @@ static void test_b1_truncated_key_collision() {
   const std::vector<std::string> gotLucky = pageThrough(lucky, 2);
   const std::vector<std::string> wantLucky = expectedOrder(lucky);
 
-  const bool bug = (gotUnlucky != wantUnlucky);
-  knownBug(bug, "B1",
-           "an entry is dropped when two names share a 15-character prefix "
-           "and the on-disk order differs from the display order");
-  if (bug) {
-    std::printf("        on-disk MUSIC,INTRO:\n");
-    printList("want:", wantUnlucky);
-    printList("got: ", gotUnlucky);
-    std::printf("        on-disk INTRO,MUSIC:\n");
-    printList("got: ", gotLucky);
-    std::printf("        Pass 1 compares truncated keys (DirSortSlot.key) while the\n");
-    std::printf("        watermark filter compares full names, so the entry kept on page 0\n");
-    std::printf("        depends on directory order and the loser is then filtered out as\n");
-    std::printf("        already sent.\n");
-    // The favourable order must still be correct, or the diagnosis is wrong.
-    expectEq(gotLucky, wantLucky, "B1: the favourable on-disk order still pages correctly");
+  expectEq(gotUnlucky, wantUnlucky, "B1: reverse on-disk order");
+  expectEq(gotLucky, wantLucky, "B1: forward on-disk order");
+
+  const std::string common(31, 'X');
+  const std::vector<Entry> identical = {
+    {common + "B.PRG", false}, {common + "A.PRG", false}, {"Z.PRG", false},
+  };
+  expectEq(pageThrough(identical, 1), {common + "B.PRG", common + "A.PRG", "Z.PRG"},
+           "identical 31-byte previews use FAT order");
+  DirSortSlot slot;
+  uint8_t count = 0;
+  auto fail = [](uint16_t, char*) { return false; };
+  expect(!sortSlotInsert(&slot, count, 0, kIntro, 1, 0, fail), "reject zero capacity");
+  expect(sortSlotInsert(&slot, count, 1, kIntro, 1, 0, fail), "first insert needs no lookup");
+  expect(!sortSlotInsert(&slot, count, 1, kMusic, 2, 0, fail), "propagate failed collision lookup");
+}
+
+static void test_mixed_prefixes() {
+  std::printf("mixed prefix ties at every supported page size\n");
+  std::mt19937 rng(64);
+  std::vector<Entry> dir;
+  for (int i = 0; i < 80; ++i) {
+    char name[32];
+    std::snprintf(name, sizeof name, "%s %03d", i % 2 ? "A COMMON PREFIX" : "a common prefix", i);
+    dir.push_back({name, i % 7 == 0});
+  }
+  dir.push_back({"A COMMON PREFIX", false});
+  const auto expected = expectedOrder(dir);
+  for (uint8_t size = 1; size <= 21; ++size) {
+    std::shuffle(dir.begin(), dir.end(), rng);
+    expectEq(pageThrough(dir, size), expected, "mixed prefixes, files and directories");
   }
 }
 
@@ -228,7 +224,7 @@ int main() {
   test_pagination_invariant();
   test_page_size_one();
   test_b1_truncated_key_collision();
-  std::printf("\n%d checks, %d failures, %d known bug(s)\n",
-              g_checks, g_failures, g_knownBugs);
+  test_mixed_prefixes();
+  std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

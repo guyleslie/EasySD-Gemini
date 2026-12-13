@@ -30,7 +30,6 @@ class DirFunction {
     void ToRoot();
     bool GoBack();
     void Rewind();
-    void Prepare();
     bool ChangeDirectory(char* directory);
     unsigned int GetCount();
     int Iterate();
@@ -58,7 +57,7 @@ class DirFunction {
     // Open a directory entry by its FAT directory-entry index and retrieve its
     // full LFN name.  Used by HandleReadDirectory's O(N) two-pass sort.
     bool GetEntryByDirIdx(uint16_t idx, char* outName, size_t outSize, uint8_t* outType);
-    bool GetLFNByDirIdx(uint16_t idx, char* outName, size_t outSize, bool* outIsDir);
+    bool ReadSortName(uint16_t idx, char* outName, uint8_t* outIsDir = nullptr);
     bool OpenFileByDirIdx(uint16_t idx, File& outFile);
 
     // Preview buffer used for menu listing transport to the C64.

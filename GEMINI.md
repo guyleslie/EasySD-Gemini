@@ -109,7 +109,7 @@ For PRGs that load into `$C000+` (trigger: `ENDADDRESS > $C002`):
 Current firmware behavior from source:
 - Cold boot is IRQHack64-style: `IOSetup()` drives `/RESET` HIGH from the start (no AVR-held reset). The C64 cold-boots to BASIC on its own ~50 ms RC reset; AVR runs `delay(300)` + SD init + `cartApi.Init()` in parallel. By the time the user can press SEL, runtime is ready.
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
-- `CartApi::Init()` resets directory state to root via `dirFunc.ReInit()` and `dirFunc.Prepare()`.
+- `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
 - After PRG launch transfers, the firmware closes the file, disables the cartridge, re-initializes runtime state, and resumes listening.
 
 ### CRT File Loading (RAM-copy cartridge launch)
@@ -120,7 +120,7 @@ EasySD can launch a limited set of `.CRT` cartridge image files directly from th
 2. Load address is read from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77). Default fallback: `$8000`.
 3. ROM data is streamed from file offset 80 (64-byte CRT header + 16-byte CHIP header) to the C64 and written to RAM at the load address. C64 writes always reach underlying RAM even with EXROM low.
 4. `cartInterface.DisableCartridge()` is called **immediately** after the NMI transfer (before `workingFile.close()`), raising EXROM within ~30 µs. This ensures the Kernal cold reset's RAMTAS memory-test runs with EXROM high and correctly detects the full 64 KB RAM.
-5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): black border, then `JMP $FCE2` (Kernal cold reset). Kernal finds the CBM80 autostart signature at `$8004` in RAM and jumps to the coldstart vector at `$8000`.
+5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): for a CRT, run the KERNAL reset prologue and call its CBM80 check at `$FD02`. On a match, clear the signature byte at `$8004` in RAM and jump through `($8000)`. This prevents a second launch on reset. A missing signature falls back to `$FCE2`. Carts that inspect or restore their own signature may behave differently.
 6. **ULTIMAX_CART branch** (`LoaderStub.65s`, load high byte `>= $E0`): sets `$01=$34` (HIRAM=0, exposes RAM at `$E000–$FFFF`), then `JMP ($FFFC)` through the reset vector stored in received RAM.
 
 **Supported CRT types:**

@@ -18,7 +18,10 @@ extern CartInterface cartInterface;
 // so only max(128, 400, 130) = 400 bytes are consumed instead of 658.
 // Safety: every Handle*() copies Arguments to locals BEFORE touching stream/NI
 // buffers, so the overlap never causes data loss.
+static constexpr uint8_t PAGE_ROWS = 21;
+static_assert(sizeof(DirSortSlot) * PAGE_ROWS <= NON_INTERRUPTED_BUFFER_SIZE, "sort buffer overflow");
 static union {
+  DirSortSlot slots[PAGE_ROWS];
   struct {
     volatile uint8_t stream1[DOUBLE_BUFFER_SIZE];
     volatile uint8_t stream2[DOUBLE_BUFFER_SIZE];
@@ -31,47 +34,25 @@ volatile static unsigned long lastStreamRequestTime = 0;
 static const char kMemStatusPrefix[] PROGMEM = "   MCU SRAM:";
 static const char kMemStatusC64Stk[] PROGMEM = "B C64 STK:";
 
-// Watermark state for HandleReadDirectory's O(N) two-pass sort.
-// s_wm_name / s_wm_isDir remember the full name and type of the last entry
-// sent on the previous page so pass-1 can skip all already-sent entries in
-// a single forward scan rather than repeating M full directory passes.
-// Declared here (before Init()) so Init() can reset them after a PRG launch.
-static char    s_wm_name[32]      = {'\0'}; // full LFN of last sent entry
-static uint8_t s_wm_isDir         = 1;      // isDir of last sent entry (1=dir,0=file)
-static uint8_t s_sortCachedPage   = 0xFF;   // page whose end is in s_wm_*
-// Two-level history so backward-by-1 navigation hits the cache instead of rebuilding.
-// s_wm_prev = W_in for page s_sortCachedPage   (= end of s_sortCachedPage-1)
-// s_wm_pp   = W_in for page s_sortCachedPage-1 (= end of s_sortCachedPage-2)
-static char    s_wm_prev_name[32]  = {'\0'};
-static uint8_t s_wm_prev_isDir     = 1;
-static char    s_wm_pp_name[32]    = {'\0'};
-static uint8_t s_wm_pp_isDir       = 1;
+// The last three sort slots used to overlap the row index cache. Keep the
+// indices separate, and save space by caching FAT indices instead of names.
+// Each nonzero page tag identifies the boundary immediately BEFORE that page.
 static const uint16_t INVALID_DIR_IDX = 0xFFFF;
-static const uint16_t PAGE_DIRIDX_CACHE_OFFSET = NON_INTERRUPTED_BUFFER_SIZE - (21u * 2u);
+static uint16_t s_pageRows[PAGE_ROWS];
+struct Boundary { uint16_t idx; uint8_t page; };
+static Boundary s_boundaries[16];
+static uint8_t s_pageSize;
+static Boundary& boundary(uint8_t page) { return s_boundaries[page % 16]; }
 static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
 // Shared SFN resolution buffer — only one command handler runs at a time,
 // so a single file-scope buffer replaces four separate static locals (-48 B SRAM).
 static char s_sfnBuf[16];
 
-static void SetCachedPageDirIdx(uint8_t row, uint16_t dirIdx) {
-  uint16_t offset = PAGE_DIRIDX_CACHE_OFFSET + (uint16_t)row * 2u;
-  sharedBuf.ni[offset] = (uint8_t)(dirIdx & 0xFF);
-  sharedBuf.ni[offset + 1] = (uint8_t)(dirIdx >> 8);
-}
-
-static uint16_t GetCachedPageDirIdx(uint8_t row) {
-  uint16_t offset = PAGE_DIRIDX_CACHE_OFFSET + (uint16_t)row * 2u;
-  return (uint16_t)sharedBuf.ni[offset] | ((uint16_t)sharedBuf.ni[offset + 1] << 8);
-}
-
-static void ClearCachedPageDirIdx() {
-  for (uint8_t i = 0; i < 21; i++) SetCachedPageDirIdx(i, INVALID_DIR_IDX);
-}
-
 static void InvalidatePageEntryCache() {
   s_pageEntryCount = 0;
   s_pageEntryPage = 0xFF;
+  memset(s_boundaries, 0, sizeof(s_boundaries));
 }
 
 static uint16_t ReadAndPadBuffer(File &file, uint8_t *buffer, uint16_t length, uint8_t padValue) {
@@ -157,20 +138,8 @@ void CartApi::Init() {
   m_argsOk = true;
   cartInterface.SetPage(0);
 
-  // Invalidate the sort-page watermark cache.  After a PRG launch, chdir,
-  // or SD error the directory context has changed; stale watermarks would
-  // cause the next multi-page scan to skip or duplicate entries.  The first
-  // HandleReadDirectory for page 0 resets the chain anyway, but resetting
-  // here guards against any edge-case where a non-zero page is requested
-  // before page 0 (e.g. after an unusual recovery path).
-  s_sortCachedPage  = 0xFF;
-  s_wm_name[0]      = '\0'; s_wm_isDir      = 1;
-  s_wm_prev_name[0] = '\0'; s_wm_prev_isDir = 1;
-  s_wm_pp_name[0]   = '\0'; s_wm_pp_isDir   = 1;
   InvalidatePageEntryCache();
-
   dirFunc.ReInit();
-  dirFunc.Prepare();
 }
 
 static inline void FlushSerialBeforeProtocolResponse() {
@@ -534,6 +503,36 @@ void CartApi::HandleGetMemoryStatus() {
   delayMicroseconds(20);
 }
 
+// Replay only missing boundaries, using the same ordering for every scan.
+static bool CollectPage(uint8_t page, uint8_t capacity, uint8_t target) {
+  uint8_t first = page;
+  while (first && boundary(first).page != first) --first;
+  uint16_t after = first ? boundary(first).idx : INVALID_DIR_IDX;
+  for (uint8_t p = first; ; ++p) {
+    char name[32];
+    uint8_t isDir = 0;
+    if (after != INVALID_DIR_IDX && !dirFunc.ReadSortName(after, name, &isDir)) return false;
+    const uint8_t limit = p == page ? target : capacity - (p == 0 && dirFunc.InSubDir);
+    uint8_t count = 0;
+    dirFunc.Rewind();
+    while (limit && dirFunc.Iterate()) {
+      const char* candidate = dirFunc.currentFileName;
+      if (!strcmp(candidate, "..")) continue;
+      if (after != INVALID_DIR_IDX &&
+          compareIndexed(dirFunc.IsDirectory, candidate, dirFunc.currentDirIdx,
+                         isDir, name, after) <= 0) continue;
+      if (!sortSlotInsert(sharedBuf.slots, count, limit, candidate, dirFunc.currentDirIdx,
+                          dirFunc.IsDirectory, [](uint16_t idx, char* out) {
+                            return dirFunc.ReadSortName(idx, out);
+                          })) return false;
+    }
+    if (count != limit) return false;
+    if (count) after = sharedBuf.slots[count - 1].dirIdx;
+    if (p != 255) boundary(p + 1) = {after, (uint8_t)(p + 1)};
+    if (p == page) return true;
+  }
+}
+
 void CartApi::HandleReadDirectory() {
   // Clear the bank register immediately so the C64's WAITFOR loop sees 0
   // while we run pass 1 (SD scan).  HandleResponse() sets it to SUCCESSFUL
@@ -551,11 +550,11 @@ void CartApi::HandleReadDirectory() {
   LOG_PRINT_F(" cnt="); LOG_PRINT(dirFunc.GetCount());
   LOG_PRINT_F(" sub="); LOG_PRINTLN(dirFunc.InSubDir);
 
-  if (numberOfEntries == 0 || dataLength == 0) {
+  if (!m_argsOk || !numberOfEntries || numberOfEntries > PAGE_ROWS ||
+      (uint16_t)dataLength * 256 < 2 + 32 * numberOfEntries) {
     HandleResponse(INVALID_ARGUMENT, 1);
     return;
   }
-
   const uint16_t maxBytesToTransfer = (uint16_t)dataLength * 256;
   const uint16_t startingIndex = (uint16_t)numberOfEntries * startPage;
 
@@ -579,113 +578,19 @@ void CartApi::HandleReadDirectory() {
   // Number of real (non-"..") entries the sort scan must collect.
   const uint8_t scanTarget = currentItemsCount - (dotdotOnThisPage ? 1 : 0);
 
-  // ----- Watermark setup -----
-  // Three-level chain remembers the last three page boundaries:
-  //   s_wm_name     = end of page s_sortCachedPage   → watermark for page +1 (forward)
-  //   s_wm_prev_name = end of page s_sortCachedPage-1 → watermark for page  0 (same-page reload)
-  //   s_wm_pp_name   = end of page s_sortCachedPage-2 → watermark for page -1 (backward-by-1)
-  // Each path below sets s_wm_name to the correct scan watermark and shifts
-  // s_wm_prev / s_wm_pp so they reflect the page being loaded.
-  if (startPage == 0) {
-    // First page: reset entire chain.
-    s_wm_name[0]      = '\0'; s_wm_isDir      = 1;
-    s_wm_prev_name[0] = '\0'; s_wm_prev_isDir = 1;
-    s_wm_pp_name[0]   = '\0'; s_wm_pp_isDir   = 1;
-  } else if (startPage == (uint8_t)(s_sortCachedPage + 1)) {
-    // Sequential forward: s_wm_name is already the correct scan watermark.
-    // Shift chain: pp <- prev <- name (name stays for scan, overwritten by pass 2).
-    memcpy(s_wm_pp_name,   s_wm_prev_name, 32); s_wm_pp_isDir   = s_wm_prev_isDir;
-    memcpy(s_wm_prev_name, s_wm_name,      32); s_wm_prev_isDir = s_wm_isDir;
-    LOGI(DIR, "RD wm fwd hit");
-  } else if (s_sortCachedPage != 0xFF && startPage == s_sortCachedPage) {
-    // Same-page reload: use the watermark that was used to enter this page.
-    memcpy(s_wm_pp_name, s_wm_prev_name, 32); s_wm_pp_isDir = s_wm_prev_isDir;
-    memcpy(s_wm_name,    s_wm_prev_name, 32); s_wm_isDir    = s_wm_prev_isDir;
-    // s_wm_prev unchanged (still the correct incoming watermark for this page).
-  } else if (s_sortCachedPage > 0 && s_sortCachedPage != 0xFF &&
-             startPage == (uint8_t)(s_sortCachedPage - 1)) {
-    // Backward by one page: s_wm_pp holds the watermark for startPage.
-    // Copy pp -> name first (saves W_in before chain shift overwrites pp).
-    memcpy(s_wm_name,      s_wm_pp_name,   32); s_wm_isDir      = s_wm_pp_isDir;
-    memcpy(s_wm_pp_name,   s_wm_prev_name, 32); s_wm_pp_isDir   = s_wm_prev_isDir;
-    memcpy(s_wm_prev_name, s_wm_name,      32); s_wm_prev_isDir = s_wm_isDir;
-    LOGI(DIR, "RD wm back hit");
-  } else {
-    // Non-sequential (random / large jump) page access.
-    // Rebuild watermark by re-scanning pages 0 .. startPage-1.
-    LOGI(DIR, "RD wm rebuild");
-    s_wm_name[0] = '\0'; s_wm_isDir = 1;
-
-    // Re-use sharedBuf.ni as the sort buffer during rebuild passes too.
-    DirSortSlot* const slots = reinterpret_cast<DirSortSlot*>(sharedBuf.ni);
-
-    // Track two history levels to populate prev/pp after the rebuild.
-    char    rb_prev[32]; rb_prev[0] = '\0';
-    uint8_t rb_prev_isDir = 1;
-
-    for (uint8_t p = 0; p < startPage; p++) {
-      // Save current watermark (end of p-1) before advancing to end of p.
-      memcpy(rb_prev, s_wm_name, 32); rb_prev_isDir = s_wm_isDir;
-
-      const bool   ddOnP  = (dirFunc.InSubDir != 0 && p == 0);
-      const uint16_t sidxP = (uint16_t)numberOfEntries * p;
-      uint8_t cntP;
-      if      (sidxP >= (uint16_t)dirFunc.GetCount())                      cntP = 0;
-      else if ((uint16_t)dirFunc.GetCount() >= sidxP + numberOfEntries)    cntP = numberOfEntries;
-      else                                                                   cntP = (uint8_t)(dirFunc.GetCount() - sidxP);
-      const uint8_t stP = cntP - (ddOnP ? 1 : 0);
-      if (stP == 0) break;
-
-      // One O(N) forward scan to collect the 'stP' best entries > watermark.
-      uint8_t ns = 0;
-      dirFunc.Rewind();
-      while (dirFunc.Iterate() && !dirFunc.IsFinished) {
-        const char*   name  = dirFunc.currentFileName;
-        const uint8_t isDir = dirFunc.IsDirectory ? 1 : 0;
-        if (name[0]=='.' && name[1]=='.' && name[2]=='\0') continue;
-        if (cmpDirEntry(isDir, name, s_wm_isDir, s_wm_name) <= 0) continue;
-        char key[16]; strncpy(key, name, 15); key[15] = '\0';
-        sortSlotInsert(slots, ns, stP, key, dirFunc.currentDirIdx, isDir);
-      }
-      // Retrieve the full LFN of the last slot for an accurate watermark.
-      if (ns > 0) {
-        bool wm_id = false;
-        if (dirFunc.GetLFNByDirIdx(slots[ns-1].dirIdx, s_wm_name, sizeof(s_wm_name), &wm_id)) {
-          s_wm_name[31] = '\0';
-          s_wm_isDir = wm_id ? 1 : 0;
-        } else {
-          // Fallback: truncated key (slightly less precise but functional).
-          strncpy(s_wm_name, slots[ns-1].key, 15);
-          s_wm_name[15] = '\0';
-          s_wm_isDir = slots[ns-1].isDir;
-        }
-      }
-    }
-    // Populate the chain from the rebuild history so the next navigation
-    // (forward or backward) from this page can hit the cache.
-    memcpy(s_wm_pp_name,   rb_prev,   32); s_wm_pp_isDir   = rb_prev_isDir;
-    memcpy(s_wm_prev_name, s_wm_name, 32); s_wm_prev_isDir = s_wm_isDir;
-    // s_wm_name already holds the scan watermark (end of startPage-1).
+  if (startPage == 0 || s_pageSize != numberOfEntries) {
+    InvalidatePageEntryCache();
+    s_pageSize = numberOfEntries;
   }
-
-  // ---- Pass 1: single O(N) forward scan (interrupts enabled) ----
-  // Collect the 'scanTarget' smallest entries strictly greater than the
-  // watermark into the sort buffer overlaid on sharedBuf.ni.
-  DirSortSlot* const slots = reinterpret_cast<DirSortSlot*>(sharedBuf.ni);
-  uint8_t numSlots = 0;
-  if (scanTarget > 0) {
-    dirFunc.Rewind();
-    while (dirFunc.Iterate() && !dirFunc.IsFinished) {
-      const char*   name  = dirFunc.currentFileName;
-      const uint8_t isDir = dirFunc.IsDirectory ? 1 : 0;
-      // ".." is emitted separately; exclude it from the sort.
-      if (name[0]=='.' && name[1]=='.' && name[2]=='\0') continue;
-      // Only entries strictly greater than the watermark belong on this page.
-      if (cmpDirEntry(isDir, name, s_wm_isDir, s_wm_name) <= 0) continue;
-      char key[16]; strncpy(key, name, 15); key[15] = '\0';
-      sortSlotInsert(slots, numSlots, scanTarget, key, dirFunc.currentDirIdx, isDir);
-    }
+  s_pageEntryCount = 0;
+  if (currentItemsCount && !CollectPage(startPage, numberOfEntries, scanTarget)) {
+    InvalidatePageEntryCache();
+    LOGE(DIR, "RD scan failed");
+    HandleResponse(FILE_INFO_FAILED, 1);
+    return;
   }
+  DirSortSlot* const slots = sharedBuf.slots;
+  const uint8_t numSlots = scanTarget;
 
   // ---- Send response AFTER pass 1 so data follows immediately ----
   // The C64's WAITFOR loop has been watching bank=0 since the top of this
@@ -719,14 +624,15 @@ void CartApi::HandleReadDirectory() {
   // byte-burst with IRQ off.  Between bursts NMI is HIGH and the C64 is
   // spinning in PROT_ReceiveFragment's WAIT_TRANSFER_DONE loop, so
   // re-enabling interrupts here is safe (no IO2 bytes in flight).
-  char    fullName[32];
+  // The iterator is finished. Reuse its preview instead of another stack buffer.
+  char* const fullName = dirFunc.currentFileName;
   uint8_t entType = ENTRY_TYPE_FILE;
   for (uint8_t i = 0; i < numSlots; i++) {
     if (actualTransferredBytes + 32 > maxBytesToTransfer) break;
 
     // SD read — interrupts enabled so millis() / SdFat timeouts work.
     interrupts();
-    const bool ok = dirFunc.GetEntryByDirIdx(slots[i].dirIdx, fullName, sizeof(fullName), &entType);
+    const bool ok = dirFunc.GetEntryByDirIdx(slots[i].dirIdx, fullName, sizeof(dirFunc.currentFileName), &entType);
     noInterrupts();
 
     if (!ok) {
@@ -745,21 +651,10 @@ void CartApi::HandleReadDirectory() {
     cartInterface.TransmitByteFast(entType);
     actualTransferredBytes += 32;
 
-    // Update watermark to the full name of the entry just sent.
-    strncpy(s_wm_name, fullName, 31);
-    s_wm_name[31] = '\0';
-    s_wm_isDir = (entType == ENTRY_TYPE_DIR) ? 1 : 0;
+    s_pageRows[i + dotdotOnThisPage] = slots[i].dirIdx;
   }
-
-  ClearCachedPageDirIdx();
-  uint8_t pageCacheRow = 0;
-  if (dotdotOnThisPage) {
-    SetCachedPageDirIdx(pageCacheRow++, INVALID_DIR_IDX);
-  }
-  for (uint8_t i = 0; i < numSlots && pageCacheRow < 21; i++) {
-    SetCachedPageDirIdx(pageCacheRow++, slots[i].dirIdx);
-  }
-  s_pageEntryCount = pageCacheRow;
+  if (dotdotOnThisPage) s_pageRows[0] = INVALID_DIR_IDX;
+  s_pageEntryCount = currentItemsCount;
   s_pageEntryPage = startPage;
 
   // Pad the transfer to the exact page size expected by the C64.
@@ -769,9 +664,6 @@ void CartApi::HandleReadDirectory() {
 
   interrupts();
 
-  // Cache this page so the next sequential NEXTPAGE request reuses the
-  // watermark already stored in s_wm_name / s_wm_isDir.
-  s_sortCachedPage = startPage;
   delayMicroseconds(20);
 }
 
@@ -1269,7 +1161,7 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
-  const uint16_t dirIdx = GetCachedPageDirIdx(rowIndex);
+  const uint16_t dirIdx = s_pageRows[rowIndex];
   if (dirIdx == INVALID_DIR_IDX) {
     HandleResponse(INVALID_ARGUMENT, 0);
     return;
@@ -1772,9 +1664,9 @@ void CartApi::TransferMenu() {
   if (workingFile && workingFile.isOpen()) {
     workingFile.close();
   }
+  InvalidatePageEntryCache();
   dirFunc.ReInit();
-  dirFunc.Prepare();
-  
+
   unsigned char readFromFile = 0;
   LOG_PRINT_F("Menu RAM="); LOG_PRINTLN(FreeStack());
   if (OpenMenuFromSdRoot(workingFile)) {

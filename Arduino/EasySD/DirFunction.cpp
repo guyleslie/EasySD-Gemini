@@ -261,18 +261,6 @@ void DirFunction::CountEntries() {
   m_dirFile.rewind();
 }
 
-void DirFunction::Prepare() {
-  // Resync from CWD, then count. Used by Init/TransferMenu/ForceReset.
-  // After ChangeDirectory/ToRoot, CountEntries() is already called internally
-  // so callers in HandleChangeDirectory do not need to call Prepare().
-  if (!ResyncDirFromCwd()) {
-    LOGE(DIR, "Prepare ResyncDirFromCwd FAIL at ");
-    LOG_PRINTLN(currentPath);
-    return;
-  }
-  CountEntries();
-}
-
 int DirFunction::Iterate() {
   currentFileName[0] = '\0';
 
@@ -297,7 +285,7 @@ int DirFunction::Iterate() {
 
     CaptureFileNamePreview(file, currentFileName, sizeof(currentFileName));
     IsDirectory = file.isDir() ? 1 : 0;
-    currentDirIdx = file.dirIndex(); // save FAT entry index for GetLFNByDirIdx
+    currentDirIdx = file.dirIndex();
     file.close();
     currentIndex++;
     return 1;
@@ -324,11 +312,15 @@ bool DirFunction::GetEntryByDirIdx(uint16_t idx, char* outName, size_t outSize, 
   return true;
 }
 
-bool DirFunction::GetLFNByDirIdx(uint16_t idx, char* outName, size_t outSize, bool* outIsDir) {
-  uint8_t entryType = ENTRY_TYPE_FILE;
-  if (!GetEntryByDirIdx(idx, outName, outSize, &entryType)) return false;
-  if (outIsDir) *outIsDir = (entryType == ENTRY_TYPE_DIR);
-  return true;
+bool DirFunction::ReadSortName(uint16_t idx, char* outName, uint8_t* outIsDir) {
+  // SdFat's indexed open moves the parent cursor, including across LFN records.
+  const uint32_t resume = m_dirFile.curPosition();
+  File f;
+  if (!f.open(&m_dirFile, idx, O_RDONLY)) return false;
+  CaptureFileNamePreview(f, outName, sizeof(currentFileName));
+  if (outIsDir) *outIsDir = f.isDir();
+  f.close();
+  return m_dirFile.seekSet(resume);
 }
 
 bool DirFunction::OpenFileByDirIdx(uint16_t idx, File& outFile) {
@@ -471,8 +463,6 @@ bool DirFunction::NavigateToPath(char* absPath) {
 
 void DirFunction::ForceReset() {
   LOGI(DIR, "ForceReset");
-  // ToRoot() already calls ResyncDirFromCwd() + CountEntries(); Prepare() would
-  // repeat both operations for no benefit.
   ToRoot();
 }
 
