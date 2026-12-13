@@ -1252,9 +1252,12 @@ void CartApi::HandleEndTalking() {
 volatile static uint8_t currentByte = 0;
 volatile static uint8_t usedBuffer = 0;
 
-void CartApi::DoubleBufferedStreaming() {  
-    lastStreamRequestTime = millis();
+void CartApi::DoubleBufferedStreaming() {
+    // The C64 reads CARTRIDGE_BANK_VALUE 6 cycles (~6 us) after this /IO2
+    // edge, and the ISR wrapper alone takes ~3 us to get here: put the byte
+    // on the page lines before anything else.
     cartInterface.SetPage(currentByte);
+    lastStreamRequestTime = millis();
 
     currentByte = (usedBuffer == 0)
         ? sharedBuf.io2.stream1[streamBufferIndex]
