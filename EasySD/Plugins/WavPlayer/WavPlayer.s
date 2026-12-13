@@ -189,18 +189,21 @@ SETUPMUSICTRANSFER:
 
 SetupSidOnly:
         JSR DIGI_Init           ; prime SID voices for 4-bit digi output
+        ; $01=$35: the KERNAL ROM is off, so the CPU takes its IRQ vector from
+        ; the RAM at $FFFE and never reaches the KERNAL's $0314 dispatch. The
+        ; handlers save their own registers and end in RTI for this reason.
         LDA #<PlayRoutine
-        STA IRQVECTOR           ; $0314 - KERNAL IRQ dispatch vector lo
+        STA IRQ6502
         LDA #>PlayRoutine
-        STA IRQVECTOR+1
+        STA IRQ6502+1
         JMP SetupInterrupt
 
 SetupDigimax:
         JSR NMIDIGI_InitNew     ; configure CIA2 PORT A/B for DigiMax
         LDA #<PlayDigimax
-        STA IRQVECTOR
+        STA IRQ6502
         LDA #>PlayDigimax
-        STA IRQVECTOR+1
+        STA IRQ6502+1
         ; fall through to SetupInterrupt
 
 SetupInterrupt:
