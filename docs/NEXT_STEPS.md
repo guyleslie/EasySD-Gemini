@@ -1,17 +1,17 @@
 # Next Steps
 
-Working plan, last updated 2026-09-26. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-09-26)
+## Status snapshot (measured 2026-12-13)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 26700 / 30720 B (86%, 4020 B free) | 1568 / 2048 B (480 B free) |
-| debug | 28452 / 30720 B (92%, 2268 B free) | 1572 / 2048 B (476 B free) |
+| release | 26956 / 30720 B (87%, 3764 B free) | 1560 / 2048 B (488 B free) |
+| debug | 28726 / 30720 B (93%, 1994 B free) | 1564 / 2048 B (484 B free) |
 
 `python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
 PRG/KOA/WAV/CVD plugins.
@@ -52,7 +52,7 @@ debug profile compiles out (`LOG_ENABLE_RAW=0`). So `Unknown cmd` never shows
 the command byte, `chdir FAILED:` never shows the name, `RD` never shows the
 page index. That is the main reason the log does not help.
 
-Budget: 2268 B free, estimated cost 700-1000 B.
+Budget: 1994 B free, estimated cost 700-1000 B.
 
 - **2.1 Make values first-class.** Typed emitters sharing one backend function,
   for example `LOGS(cat, "msg", str)` and `LOGN(cat, "msg", num)`, so every line
@@ -113,12 +113,21 @@ the C64 can already be executing while /EXROM is still undefined, and EasySD has
 no pull-up on that line — `Schematic EasySD v3.png` shows cartridge port pin 9
 going straight to Nano D2, nothing else.
 
-If the PLA samples that floating line as asserted, $8000-$9FFF maps to the
-cartridge during the KERNAL reset sequence, while the EPROM page-select lines
-(A8-A15, also AVR pins, also undefined at that moment) present garbage. Whether
-this actually bites depends on the host board own EXROM pull-up strength and its
-reset timing — exactly the "works on another machine" pattern this bug has
-always had.
+The one instant that matters is reset release: the KERNAL checks $8004 for
+CBM80 about 20 us later. If the PLA reads the floating line as asserted then,
+the C64 autostarts the EasySD ROML loader instead of BASIC. The page-select
+lines (A8-A15, also undefined at that moment) make no difference, because all
+256 EPROM pages carry the same loader with its CBM80 signature.
+
+What follows was measured in the PC harness (`Tools/harness`, C64 time since
+reset release). The loader prints the normal banner between 57 and 131 ms —
+38911 BASIC BYTES FREE, because its ALTRANTAM hard-codes $A000 — then blanks the
+display at 169 ms and waits for an NMI transfer. When the AVR finally drives
+/EXROM HIGH, the code disappears from under the CPU, which crashes into whatever
+RAM holds at $8000. Depending on when that happens: a banner without `READY.`
+and cursor, or a black screen. Whether this bites at all depends on the host
+board own EXROM pull-up strength and its reset timing — exactly the "works on
+another machine" pattern this bug has always had.
 
 **Why it was missed.** `Tools/build.py` already documents this precise failure
 mode, but only for bootloaders: "Optiboot is intentionally unsupported — its
@@ -131,12 +140,12 @@ hypothesis without evidence".
 
 **Falsifiable predictions, cheapest first.**
 
-1. **Read the C64 BASIC banner when it fails.** This is the machine own startup
-   screen above `READY.`, not the EasySD menu footer. If EXROM was asserted
-   while the KERNAL RAMTAS routine probed for the top of RAM, RAMTAS stops at
-   $8000 instead of $A000 and the banner reads **30719 BASIC BYTES FREE**
-   instead of 38911. Costs nothing, needs no instrument. A normal 38911 with the
-   symptom present falsifies this hypothesis outright.
+1. **The banner byte count is not a test.** An earlier version of this plan
+   predicted 30719 BASIC BYTES FREE. That cannot happen: RAMTAS reaches $8000
+   about 1.6 s after reset release (harness measurement), long after the AVR has
+   driven /EXROM HIGH, and when /EXROM was asserted at reset release the ROML
+   loader prints 38911 itself. A 38911 banner with no `READY.` and no cursor is
+   the expected signature of this hypothesis, not a refutation.
 2. **10k from Nano D2 to Nano 5V.** One resistor between two header pins on the
    existing board, no PCB change, fully reversible. It defines /EXROM HIGH from
    the microsecond power arrives, independent of the AVR. If cold boot becomes

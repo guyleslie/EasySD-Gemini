@@ -21,6 +21,7 @@ unsigned char state = stateNone;
 unsigned long pressTimeMs = 0;
 unsigned long buttonEnableAtMs = 0;
 bool runtimeReady = false;
+bool externalResetHeld = false;
 bool selStableReleased = true;
 bool selCandidateReleased = true;
 unsigned long selCandidateSinceMs = 0;
@@ -124,6 +125,21 @@ bool recoverSD() {
   return true;
 }
 
+// A card that was swapped, or reset by a contact glitch, comes back idle and
+// rejects every read until it is initialized again. SdFat's cached volume state
+// cannot tell, so TransferMenu() would stream unreadable sectors to the C64 as
+// the menu. One CSD read (CMD9) proves the card is still initialized.
+static bool ensureCardReady() {
+  if (!runtimeReady) {
+    return ensureRuntimeReady();
+  }
+  if (sd.card()->sectorCount() != 0) {
+    return true;
+  }
+  LOGE(SD, "Card lost, re-init");
+  return recoverSD();
+}
+
 void printSDStatus(bool sdInitSuccess) {
   if (!sdInitSuccess) {
     LOG_LOAD_SD_FAIL();
@@ -161,6 +177,18 @@ void setup() {
 
 
 void loop() {
+  // A C64 reset the AVR did not cause (reset button, freezer) would otherwise
+  // land in the ROML loader: /EXROM is LOW during a menu or plugin session, so
+  // the KERNAL finds CBM80 and the loader blanks the screen and waits forever
+  // for an NMI transfer. Hide the cartridge while /RESET is still low so the
+  // C64 starts BASIC, the same state a long SEL leaves.
+  const bool externalReset = cartInterface.ExternalResetActive();
+  if (externalReset && !externalResetHeld) {
+    cartInterface.EnterBasicSafeMode();
+    LOGI(SYS, "C64 reset -> BASIC");
+  }
+  externalResetHeld = externalReset;
+
   if ((long)(millis() - buttonEnableAtMs) < 0) {
     state = stateNone;
     pressTimeMs = 0;
@@ -183,7 +211,7 @@ void loop() {
           cartApi.ResetNoCartridge();
         } else {
           // Short press: release at or before the 1000 ms threshold -> menu.
-          if (ensureRuntimeReady()) {
+          if (ensureCardReady()) {
             cartApi.TransferMenu();
           }
         }

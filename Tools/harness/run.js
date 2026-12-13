@@ -65,7 +65,7 @@ function simulate(scenario) {
     return bytes;
   }
   const crt = scenario.startsWith('crt-');
-  const files = Array.from({ length: scenario === 'paging' ? 86 : 23 }, (_, i) => ({
+  let files = Array.from({ length: scenario === 'paging' ? 86 : 23 }, (_, i) => ({
     name: 'TEST' + String(i + 1).padStart(2, '0') + '.PRG', bytes: probe(i + 1),
   }));
   if (crt) files[0] = { name: 'AUTO.CRT', bytes: cartridge() };
@@ -96,6 +96,16 @@ function simulate(scenario) {
       assert.equal(ram[offset + 31], name.endsWith('.CRT') ? sym.ENTRY_TYPE_CRT : sym.ENTRY_TYPE_PRG);
     }
   }
+  // One byte in the pulse code PROT_Send uses: two $DFxx accesses 390 us (0)
+  // or 760 us (1) apart, then the ~1.8 ms gap before the next bit.
+  function sendByte(value) {
+    for (let bit = 0; bit < 8; bit++) {
+      board.c64.io2();
+      board.run((value >> bit) & 1 ? 0.76 : 0.39);
+      board.c64.io2();
+      board.run(1.8);
+    }
+  }
   function key(code) {
     // Queue one PETSCII key via the normal KERNAL keyboard buffer.
     ram[0x277] = code;
@@ -124,12 +134,19 @@ function simulate(scenario) {
       assert.ok(card.reads > 0, 'No SPI block reads');
       pass('Cold boot, SPI reads');
     }
+    const initAttempts = card.initAttempts;
+    if (scenario === 'card-swap') {
+      // Same layout, new names: the menu must come from the card now inserted.
+      files = files.map((file, i) => ({ ...file, name: 'SWAP' + String(i + 1).padStart(2, '0') + '.PRG' }));
+      card.swap(makeDisk(menu, files));
+    }
     board.press(5);
     board.run(50);
     assert.equal(board.resets, 0, 'SEL bounce triggered a reset');
     board.press(100);
     assert.ok(board.run(2500, () => at(0x033c)), 'Loader stub timeout');
     assert.ok(card.reads > 0, 'SD retry failed');
+    if (scenario === 'card-swap') assert.ok(card.initAttempts > initAttempts, 'Swapped card not re-initialized');
     const base = menu.readUInt16LE();
     assert.equal(board.resets, 1);
     // Ten header bytes, a padded 256-byte launcher, then whole payload pages.
@@ -153,6 +170,29 @@ function simulate(scenario) {
     const footer = ram.toString('latin1', 0x7c3, 0x7e5).trim();
     assert.match(footer, /^MCU SRAM:\d+B C64 STK: *\d+B FREE$/);
     pass('IO2 handshake, sorted directory, ' + footer);
+    if (scenario === 'menu-reset' || scenario === 'menu-sel') {
+      board.run(200);
+      assert.ok(board.c64.exrom, 'Idle menu session without cartridge');
+      const { resets, nmi } = board;
+      const external = scenario === 'menu-reset';
+      if (external) board.externalReset(50);
+      else board.press(1200);
+      board.run(3000);
+      checkBasic();
+      assert.equal(board.resets, resets + (external ? 0 : 1));
+      // The menu session must be closed: a bare command byte from BASIC is ignored.
+      sendByte(31);  // COMMAND_EXIT_TO_MENU
+      board.run(3000);
+      assert.equal(board.resets, resets + (external ? 0 : 1), 'IO2 traffic in BASIC reset the C64');
+      assert.equal(board.nmi, nmi, 'IO2 traffic in BASIC started a transfer');
+      checkBasic();
+      pass((external ? 'C64 reset' : 'Long SEL') + ' from the menu returns to BASIC, IO2 closed');
+      board.press(100);
+      assert.ok(board.run(6000, () => at(sym.INPUT_GET)), 'Menu timeout after BASIC');
+      checkPage(0);
+      pass('Short SEL reloads the menu');
+      return board.nmi;
+    }
     const lastRow = scenario === 'last-row';
     const pages = scenario === 'paging' ? [1, 2, 3, 4, 3, 2, 1, 0] : [1, 0];
     for (const index of pages) {
@@ -175,7 +215,7 @@ function simulate(scenario) {
     pass(files[id - 1].name + ' loaded and executed');
     board.run(200);
     const external = scenario === 'crt-reset';
-    if (external) board.c64.reset();
+    if (external) board.externalReset(50);
     else board.press(1200);
     board.run(3000);
     assert.equal(board.resets, external ? 2 : 3);
@@ -196,7 +236,8 @@ function simulate(scenario) {
 }
 
 try {
-  const scenarios = ['normal', 'late-card', 'missing-menu', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset'];
+  const scenarios = ['normal', 'late-card', 'missing-menu', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset',
+    'menu-reset', 'menu-sel', 'card-swap'];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');
   }

@@ -75,6 +75,7 @@ class CartInterface {
   void DisableCartridge();
   void EnterBasicSafeMode();
   void ReleaseToBasic(bool pulseReset);
+  bool ExternalResetActive();
   void ResetLow();
   void ResetHigh();
   void NmiLow();

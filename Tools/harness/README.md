@@ -33,8 +33,11 @@ A `harness` cél újrafordítja a menüt, a ROML betöltőt, a figyelmeztető pr
 | `paging` | 86 fájl, öt oldal. Minden oldalt ellenőriz négy előre- és négy visszalapozás során. A `--trace` megadja az egyes lapozások idejét és az SD-szektorolvasások számát. |
 | `long-names` | Két, azonos 15 karakterrel kezdődő hosszú fájlnév határolja az első és a második oldalt. Mindkét fájlnak a megfelelő oldalon kell szerepelnie. |
 | `crt-sel` | Egy generált, 8 KiB-os ROML CRT elindul a menüből. Hosszú SEL után a BASIC-nek kell jelentkeznie. |
-| `crt-reset` | Ugyanez közvetlen C64-resettel. A teszt számlálja a CRT indításait, majd ellenőrzi a BASIC READY. feliratát. |
-| `all` | Mind a nyolc eset külön bekapcsolással, az első hibáig. |
+| `crt-reset` | Ugyanez a C64 reset gombjával. A teszt számlálja a CRT indításait, majd ellenőrzi a BASIC READY. feliratát. |
+| `menu-reset` | A C64 reset gombja a menüben. A gépnek BASIC-be kell indulnia, nem a ROML betöltőbe. Utána egy kézfogás nélküli parancsbájt a $DFxx területen nem válthat ki semmit. A rövid SEL újra betölti a menüt. |
+| `menu-sel` | Ugyanez hosszú SEL-lel a menüből. |
+| `card-swap` | Induláskor másik kártya van a foglalatban, mint a SEL megnyomásakor. A rövid SEL újrainicializálja az új kártyát, és a teljes normál teszt az új kártya fájljaival fut le. |
+| `all` | Mind a tizenegy eset külön bekapcsolással, az első hibáig. |
 
 Gyors ismétlés az utolsó harness fordítással, illetve saját HEX-fájllal és szándékos átviteli hibával külön-külön is lehetséges.
 
@@ -52,9 +55,9 @@ Siker esetén a kilépési kód 0. Hiba esetén a kód nem nulla, és futás kö
 
 ## Mit modellez?
 
-- [board.js](board.js) az avr8js segítségével futtatja a 16 MHz-es AVR-t 2 KiB SRAM-mal. A Timer0, az A6-os analóg gomb, az SPI és az UART működését emulálja. A D4–D7 és A0–A3 kimenetek választják ki az EPROM lapját. A D2 az EXROM, a D8 az NMI, a D9 a RESET vezetéket kezeli. A C64 $DF00–$DFFF hozzáférései a D3 bemeneten megszakítást váltanak ki.
+- [board.js](board.js) az avr8js segítségével futtatja a 16 MHz-es AVR-t 2 KiB SRAM-mal. A Timer0, az A6-os analóg gomb, az SPI és az UART működését emulálja. A D4–D7 és A0–A3 kimenetek választják ki az EPROM lapját. A D2 az EXROM, a D8 az NMI, a D9 a RESET vezetéket kezeli. Az NMI és a RESET a C64 oldalán felhúzott, közös vezeték: a C64 reset gombja a D9 bemeneten is látszik. A C64 $DF00–$DFFF hozzáférései a D3 bemeneten megszakítást váltanak ki.
 - [c64.js](c64.js) a Sfotty 6502 magot használja a 6510 utasításainak végrehajtására. Modellezi a bankváltást, a ROM-okat, a PAL raszterszámlálót és a szükséges CIA-regisztereket. A két CPU közös szimulált időben fut.
-- [sd.js](sd.js) egy olvasásra szolgáló, memóriabeli FAT16 lemezt készít. A firmware saját SdFat kódja SPI-n keresztül olvassa a szektorokat. A fájlok fordított sorrendben kerülnek a kártyára.
+- [sd.js](sd.js) egy olvasásra szolgáló, memóriabeli FAT16 lemezt készít. Csere után a kártya inicializálatlan, és újrainicializálásig minden olvasást elutasít. A firmware saját SdFat kódja SPI-n keresztül olvassa a szektorokat. A fájlok fordított sorrendben kerülnek a kártyára.
 - [run.js](run.js) tartalmazza az ellenőrzéseket. A menü tartalmát közvetlenül a betöltés után összeveti a C64 RAM-jával. A tesztprogram minden lehetséges bájtértéket tartalmaz, és a saját fájlszámát írja a $C100 címre. A teszt ellenőrzi a kód futását és a betöltött bájtokat is.
 
 A modell a fenti adatátviteli útvonalak tesztelésére készült. A VIC-II buszfoglalását és képét, a SID hangját, a teljes CIA-t, a kártyaírást és az SD-kártyák változó késleltetését nem szimulálja. A WAV- és CVD-lejátszást nem ellenőrzi. Az elektromos hibák, érintkezési problémák és a valódi időzítési tartalék méréséhez továbbra is fizikai hardver kell.

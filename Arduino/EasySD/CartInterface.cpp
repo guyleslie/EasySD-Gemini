@@ -376,6 +376,15 @@ void CartInterface::ReleaseToBasic(bool pulseReset) {
   }
 }
 
+// True while something other than the AVR holds the shared /RESET line low:
+// the reset button, a freezer cartridge, the board's own reset circuit. The
+// second sample ignores spikes; a real reset pulse lasts milliseconds.
+bool CartInterface::ExternalResetActive() {
+  if ((DDRB & _BV(PB1)) || (PINB & _BV(PB1))) return false;
+  delayMicroseconds(20);
+  return !(PINB & _BV(PB1));
+}
+
 void CartInterface::ResetLow() {
   PORTB &= ~_BV(PB1);
   DDRB |= _BV(PB1);

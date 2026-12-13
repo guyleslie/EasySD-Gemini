@@ -1308,7 +1308,8 @@ Examples:
 
     # Options
     p.add_argument("--scenario", choices=["normal", "late-card", "missing-menu", "last-row",
-                                          "paging", "long-names", "crt-sel", "crt-reset", "all"],
+                                          "paging", "long-names", "crt-sel", "crt-reset",
+                                          "menu-reset", "menu-sel", "card-swap", "all"],
                    default="normal", help="PC harness scenario (default: normal)")
     p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
     p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")

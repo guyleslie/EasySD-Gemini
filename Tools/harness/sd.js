@@ -77,6 +77,14 @@ export class Card {
     this.deselect();
   }
 
+  // Pull the card and insert another one. A freshly powered card is idle and
+  // rejects data commands until it has been initialized again.
+  swap(disk) {
+    this.disk = disk;
+    this.idle = true;
+    this.deselect();
+  }
+
   deselect() {
     this.command = [];
     this.reply = [];
@@ -108,7 +116,18 @@ export class Card {
     if (cmd === 0) this.initAttempts++;
     if (!this.present) return 0xff;
     // SdFat discards the first fill byte before sampling R1.
+    if (this.idle && [9, 17, 18].includes(cmd)) {
+      this.reply = [255, 5];  // R1: idle, illegal command
+      return 0xff;
+    }
     switch (cmd) {
+      case 9: {
+        // CSD version 2.0, C_SIZE in bytes 7-9: (C_SIZE + 1) * 1024 sectors.
+        const csd = Buffer.from([0x40, 0x0e, 0, 0x32, 0x5b, 0x59, 0, 0, 0, 0, 0x7f, 0x80, 0x0a, 0x40, 0, 1]);
+        csd.writeUIntBE(this.disk.length / 512 / 1024 - 1, 7, 3);
+        this.reply = [255, 0, 0xfe, ...csd, 0xff, 0xff];
+        break;
+      }
       case 0: this.idle = true; this.reply = [255, 1]; break;
       case 8: this.reply = [255, 1, 0, 0, 1, 0xaa]; break;
       case 55: this.reply = [255, Number(this.idle)]; break;

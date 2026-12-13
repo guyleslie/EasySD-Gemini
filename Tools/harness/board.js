@@ -46,7 +46,12 @@ export class Board {
       avr.addClockEvent(() => spi.completeTransfer(received), spi.transferCycles);
     };
 
+    // C64-side pull-ups on /NMI and /RESET, and /IO2 idling high.
+    b.setPin(0, true);
+    b.setPin(1, true);
     d.setPin(3, true);
+    this.portB = b;
+    this.external = false;
     const c64 = this.c64 = new C64(roms, () => {
       this.io2++;
       d.setPin(3, false);
@@ -102,7 +107,7 @@ export class Board {
       this.phase += (avr.cycles - before) * PAL_HZ;
       if (this.phase >= AVR_HZ) {
         this.phase -= AVR_HZ;
-        if (!this.held) {
+        if (!this.held && !this.external) {
           c64.tick();
           if (c64.cpu.crashed) throw Error('6502 JAM');
           if (stop && stop()) return true;
@@ -110,6 +115,19 @@ export class Board {
       }
     }
     return false;
+  }
+
+  // The C64 reset button: /RESET is pulled low on the shared line, so the
+  // AVR sees it on D9 while the C64 is held. Not counted in `resets`.
+  externalReset(ms) {
+    this.log('External RESET down');
+    this.portB.setPin(1, false);
+    this.external = true;
+    this.run(ms);
+    this.portB.setPin(1, true);
+    this.external = false;
+    this.c64.reset();
+    this.log('External RESET released, EXROM=' + (this.c64.exrom ? 0 : 1));
   }
 
   press(ms) {

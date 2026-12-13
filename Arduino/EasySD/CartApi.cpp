@@ -1837,6 +1837,9 @@ void CartApi::LoadAndLaunchFile(const char* selectedFileName, bool expectPluginS
 }
 
 void CartApi::ResetNoCartridge() {
-  cartInterface.DisableCartridge();
-  cartInterface.ResetC64();
+  // Close any menu or plugin session before the reset. Otherwise the receiver
+  // stays IN_TRANSMISSION with the IO2 interrupt attached, and in BASIC a single
+  // byte's worth of $DFxx accesses is executed as a command without a handshake.
+  // The bus sequence is unchanged: EXROM HIGH, then the reset pulse.
+  cartInterface.ReleaseToBasic(true);
 }
