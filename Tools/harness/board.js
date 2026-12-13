@@ -1,6 +1,6 @@
 import {
   CPU, avrInstruction, AVRADC, adcConfig, AVRIOPort, PinState,
-  portBConfig, portCConfig, portDConfig, AVRTimer, timer0Config,
+  portBConfig, portCConfig, portDConfig, AVRTimer, timer0Config, timer1Config, timer2Config,
   AVRSPI, spiConfig, AVRUSART, usart0Config,
 } from 'avr8js';
 import { C64 } from './c64.js';
@@ -34,7 +34,11 @@ export class Board {
     const b = new AVRIOPort(avr, portBConfig);
     const c = new AVRIOPort(avr, portCConfig);
     const d = new AVRIOPort(avr, portDConfig);
+    // All three timers, as the Arduino core starts them: an interrupt enabled
+    // without a handler must reach __bad_interrupt here as on the chip.
     new AVRTimer(avr, timer0Config);
+    new AVRTimer(avr, timer1Config);
+    new AVRTimer(avr, timer2Config);
     this.adc = new AVRADC(avr, adcConfig);
     this.adc.channelValues[6] = 5;
     const uart = new AVRUSART(avr, usart0Config, AVR_HZ);
@@ -106,7 +110,8 @@ export class Board {
         if (this.nmi === dropNmi) console.log('[INJECT] Dropped NMI #' + this.nmi);
       }
       previousNmi = nmi;
-      c64.cpu.NMI = nmi && this.nmi !== dropNmi;
+      c64.cartNmi = nmi && this.nmi !== dropNmi;
+      c64.lines();
     });
   }
 
