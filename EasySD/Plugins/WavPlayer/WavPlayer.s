@@ -126,21 +126,25 @@ STREAMFILE:
 .align $100
 PlayRoutine:
         PHA                             ; save A
-        TYA                             ; save Y via stack
-        PHA
 
         #SETBANK PP_CONFIG_DEFAULT      ; expose ROML ($8000) + I/O ($D000)
 
-        LDA MODULATION_ADDRESS          ; trigger /IO2 - Arduino drives data bus
-        NOP                             ; ~2-cycle settling window
+        ; Everything between the /IO2 strobe and the ROML read is time the
+        ; Arduino has to put the byte on the page lines. Its INT1 handler can
+        ; wait behind the Timer0 (millis) interrupt for ~6.4 us, longer than
+        ; the old 6-cycle gap, so the register save and the IRQ acknowledge
+        ; run in between: 15 cycles now, and the handler is no longer.
+        LDA MODULATION_ADDRESS          ; trigger /IO2 - Arduino sets the page
+        TYA                             ; save Y via stack
+        PHA
+        LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ
+        NOP
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus at $80AB
         TAY                             ; byte -> Y as SHIFT4BIT index
         LDA SHIFT4BIT, Y               ; SHIFT4BIT[n] = n >> 4  -> range 0..15
         STA $D418                       ; SID master volume DAC
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore normal banking
-
-        LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ
 
         PLA                             ; restore Y
         TAY
@@ -164,14 +168,13 @@ PlayDigimax:
 
         #SETBANK PP_CONFIG_DEFAULT      ; expose ROML + I/O
 
-        LDA MODULATION_ADDRESS          ; trigger /IO2
-        NOP                             ; settling time
+        LDA MODULATION_ADDRESS          ; trigger /IO2 - Arduino sets the page
+        LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ; Arduino time,
+        NOP                             ; see PlayRoutine: 10 cycles in all
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus
         STA CIA_2_BASE + DATA_B         ; $DD01 -> DigiMax DAC, /PC2 auto-latches
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore banking
-
-        LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ
 
         PLA                             ; restore A
         RTI
