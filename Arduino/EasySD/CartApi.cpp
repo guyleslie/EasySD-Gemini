@@ -1272,8 +1272,19 @@ void CartApi::DoubleBufferedStreaming() {
 
 
 
+// True when the C64 has not read a stream byte for STREAM_TIMEOUT_MS. Take
+// the ISR's timestamp first, atomically, and only then millis(): the other way
+// round an /IO2 edge in between leaves a timestamp newer than "now", and the
+// unsigned difference wraps to a timeout in the middle of playback.
+static bool StreamIdle() {
+  #define STREAM_TIMEOUT_MS 100
+  noInterrupts();
+  const unsigned long last = lastStreamRequestTime;
+  interrupts();
+  return millis() - last > STREAM_TIMEOUT_MS;
+}
+
 void CartApi::HandleStream() {
-  #define STREAM_TIMEOUT_MS 100 // 100 milliseconds timeout for streaming
 
   // IO2 stream uses sharedBuf.io2.{stream1,stream2} directly; the buffers
   // are never active at the same time as NI streaming.
@@ -1307,11 +1318,11 @@ void CartApi::HandleStream() {
      
       while(1) {
         while(usedBuffer == 0) {
-          if (millis() - lastStreamRequestTime > STREAM_TIMEOUT_MS) goto out; // Timeout check
+          if (StreamIdle()) goto out;
         }
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream1, DOUBLE_BUFFER_SIZE, padValue);
         while(usedBuffer == 1) {
-          if (millis() - lastStreamRequestTime > STREAM_TIMEOUT_MS) goto out; // Timeout check
+          if (StreamIdle()) goto out;
         }
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream2, DOUBLE_BUFFER_SIZE, padValue);
       }
