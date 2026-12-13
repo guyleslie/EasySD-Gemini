@@ -11,6 +11,7 @@ Usage Examples:
   python build.py release              # Full release bundles (release/upload/sd-content)
   python build.py sd-content           # Rebuild SD content bundle from current artifacts
   python build.py test                 # Host-side unit tests (no hardware needed)
+  python build.py harness              # Run AVR + C64 binaries together on the PC
 
   # Arduino operations
   python build.py arduino-setup        # One-time Arduino-CLI setup
@@ -164,10 +165,10 @@ def find_arduino_cli(ctx: Context) -> Path:
 # Command Execution
 # ============================================================================
 
-def run_cmd(cmd: Sequence[str | os.PathLike], cwd: Path) -> None:
+def run_cmd(cmd: Sequence[str | os.PathLike], cwd: Path, *, env=None) -> None:
     cmd_str = " ".join(str(c) for c in cmd)
     print(f"[RUN] {cmd_str}")
-    p = subprocess.run([str(c) for c in cmd], cwd=str(cwd))
+    p = subprocess.run([str(c) for c in cmd], cwd=str(cwd), env=env)
     if p.returncode != 0:
         print(f"ERROR: Command failed with exit code {p.returncode}")
         raise SystemExit(p.returncode)
@@ -972,7 +973,8 @@ def arduino_generate_buildconfig(ctx: Context, debug_mode: bool, release_log: bo
     print(f"[ARDUINO] Generated BuildConfig.h (EASYSD_DEBUG_SERIAL={mode_str})")
 
 
-def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = None, release_log: bool = False) -> dict | None:
+def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = None,
+                    release_log: bool = False, *, cache_size: bool = True) -> dict | None:
     """Compile Arduino sketch"""
     cli_exe = find_arduino_cli(ctx)
     if debug_mode:
@@ -1056,8 +1058,9 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
     size = parse_arduino_size(result.stdout)
     if size:
         print_size_summary(size)
-        cache = default_arduino_compile_dir(ctx) / "size_cache.json"
-        cache.write_text(json.dumps(size))
+        if cache_size:
+            cache = default_arduino_compile_dir(ctx) / "size_cache.json"
+            cache.write_text(json.dumps(size))
     return size
 
 
@@ -1094,13 +1097,18 @@ def run_host_tests(ctx: Context) -> int:
     print(f"  compiler: {compiler}")
     print("=" * 70)
 
+    # MinGW's cc1plus and the test exe must resolve the compiler's own
+    # runtime DLLs before other toolchains installed on Windows.
+    env = os.environ.copy()
+    if is_windows():
+        env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     failures = 0
     for src in sources:
         exe = out_dir / (src.stem + (".exe" if os.name == "nt" else ""))
         print(f"\n[TEST] {src.name}")
         run_cmd([compiler, "-std=c++14", "-O1", "-Wall", "-Wextra",
-                 "-o", str(exe), str(src)], cwd=ctx.repo_root)
-        result = subprocess.run([str(exe)], cwd=ctx.repo_root)
+                 "-o", str(exe), str(src)], cwd=ctx.repo_root, env=env)
+        result = subprocess.run([str(exe)], cwd=ctx.repo_root, env=env)
         if result.returncode != 0:
             failures += 1
 
@@ -1261,6 +1269,8 @@ Examples:
   # C64 builds
   python build.py release              # Full release bundles (release/upload/sd-content)
   python build.py sd-content           # Build/sync SD content bundle in build/sd-content
+  python build.py harness --scenario all    # PC-only AVR and PAL C64 integration tests
+  python build.py harness --debug --trace   # Include emulated firmware UART
 
   # Arduino operations
   python build.py arduino-setup        # One-time setup
@@ -1283,7 +1293,7 @@ Examples:
             "release",
             "core", "plugins", "clean", "prebuild",
             # Host-side unit tests (no hardware required)
-            "test",
+            "test", "harness",
             # Arduino operations
             "arduino-setup", "arduino-compile", "arduino-upload-isp",
             "arduino-monitor", "arduino-list-ports", "arduino-clean", "arduino-size",
@@ -1297,7 +1307,11 @@ Examples:
     p.add_argument("port", nargs='?', default=None, help="COM port for Arduino upload/monitor (e.g. COM4), or drive letter for sd-deploy (e.g. D:)")
 
     # Options
-    p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for arduino-compile / arduino-upload-isp")
+    p.add_argument("--scenario", choices=["normal", "late-card", "missing-menu", "last-row",
+                                          "paging", "long-names", "crt-sel", "crt-reset", "all"],
+                   default="normal", help="PC harness scenario (default: normal)")
+    p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
+    p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")
     p.add_argument("--skip-arduino", action="store_true", help="Skip Arduino/EPROM artifacts in C64 builds")
     p.add_argument("--menu-prg-name", default=None, help="Override menu PRG output name")
     p.add_argument("--baudrate", type=int, default=57600, help="Baudrate for serial monitor (default: 57600)")
@@ -1317,6 +1331,21 @@ Examples:
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     ctx = make_context()
+
+    if args.target == "harness":
+        harness = ctx.tools_dir / "harness"
+        node = resolve_tool(ctx, ["node"])
+        if not all((harness / "node_modules" / dep).is_dir() for dep in ("avr8js", "@sfotty-pie/sfotty")):
+            raise SystemExit("Install emulator dependencies: npm ci --prefix Tools/harness --ignore-scripts")
+        # Keep test HEX files separate from the ISP --use-existing artifact.
+        out = ctx.build_dir / "harness"
+        build_core(ctx, build_arduino=True, arduino_debug=int(args.debug), menu_prg_name="easysd.prg")
+        arduino_compile(ctx, debug_mode=args.debug, output_dir=out, cache_size=False)
+        cmd = [node, harness / "run.js", "--scenario", args.scenario]
+        if args.trace:
+            cmd.append("--trace")
+        run_cmd(cmd, cwd=ctx.repo_root)
+        return 0
 
     # ==================================================
     # Arduino operation targets

@@ -1,0 +1,60 @@
+# EasySD tesztkörnyezet PC-re
+
+A teszt a lefordított ATmega328P firmware-t és a PAL C64 gépi kódját futtatja együtt. A program automatikusan kezeli a SEL gombot és a C64 billentyűzetpufferét. Az eredmény a terminálon jelenik meg. A teszt nem fér hozzá fizikai SD-kártyához, COM-porthoz vagy ISP-programozóhoz.
+
+## Indítás
+
+A projekt gyökérkönyvtárából futtasd. A [szokásos fordítóeszközök](../../README.md#prerequisites) mellett Node.js 22 vagy 24 és a VICE C64 ROM-fájljai szükségesek. A két CPU-emulátort az első parancs telepíti a projekt mappájába.
+
+```powershell
+npm.cmd ci --prefix Tools/harness --ignore-scripts
+python Tools/build.py harness
+```
+
+A program a PATH-ban szereplő VICE `bin` könyvtár mellett keresi a `C64` mappát. Más elrendezésnél a következő módon adhatod meg a helyét.
+
+```powershell
+$env:C64_ROMS = 'C:\VICE\C64'
+python Tools/build.py harness --debug --trace --scenario all
+```
+
+A mappában a `kernal-901227-03.bin`, `basic-901226-01.bin` és `chargen-901225-01.bin` fájlok szükségesek. A projekt ezeket nem tartalmazza.
+
+## Fejlesztés közben
+
+A `harness` cél újrafordítja a menüt, a ROML betöltőt, a figyelmeztető programot és a Nano firmware-t. A teszt HEX-fájlja az `EasySD/build/harness/` mappába kerül, az ISP feltöltési csomag változatlan marad. A `--debug` a firmware soros naplózását kapcsolja be. A `--trace` megjeleníti a szimulált időt, a SEL és RESET eseményeket, a fontosabb C64 programcímeket, a küldött parancsbájtokat és az elérhető UART-naplót.
+
+| `--scenario` | Ellenőrzés |
+|---|---|
+| `normal` | Indulás BASIC-be, 5 ms-os gombimpulzus kiszűrése, rövid SEL, menüátvitel, IO2 kommunikáció, 23 fájl rendezése, memóriakijelzés, lapozás oda-vissza, PRG futtatása és hosszú SEL után újra BASIC. Ez az alapértelmezés. |
+| `late-card` | A kártya az induláskor hiányzik. Az inicializálási kísérletek után a kártya bekerül, a rövid SEL újrapróbálja az olvasást. Ezután a teljes normál teszt lefut. |
+| `missing-menu` | A FAT16 kártyáról hiányzik az EASYSD.PRG. A firmware-be épített figyelmeztetésnek meg kell jelennie a C64 képernyőmemóriájában. |
+| `last-row` | A második oldal első sorából a fel nyíllal visszalép az első oldal utolsó sorára. Ellenőrzi, hogy a 21. program indul el. |
+| `paging` | 86 fájl, öt oldal. Minden oldalt ellenőriz négy előre- és négy visszalapozás során. A `--trace` megadja az egyes lapozások idejét és az SD-szektorolvasások számát. |
+| `long-names` | Két, azonos 15 karakterrel kezdődő hosszú fájlnév határolja az első és a második oldalt. Mindkét fájlnak a megfelelő oldalon kell szerepelnie. |
+| `crt-sel` | Egy generált, 8 KiB-os ROML CRT elindul a menüből. Hosszú SEL után a BASIC-nek kell jelentkeznie. |
+| `crt-reset` | Ugyanez közvetlen C64-resettel. A teszt számlálja a CRT indításait, majd ellenőrzi a BASIC READY. feliratát. |
+| `all` | Mind a nyolc eset külön bekapcsolással, az első hibáig. |
+
+Gyors ismétlés az utolsó harness fordítással, illetve saját HEX-fájllal és szándékos átviteli hibával külön-külön is lehetséges.
+
+```powershell
+node Tools/harness/run.js --scenario all
+node Tools/harness/run.js --hex EasySD/build/_arduino-compile/EasySD.ino.hex --trace
+node Tools/harness/run.js --drop-nmi 300
+```
+
+A harmadik parancs kihagyja a 300. NMI-impulzust a C64 bemenetén. A jelenlegi betöltőnél a várt eredmény `[FAIL] Loader stub timeout`. A számozás minden bekapcsoláskor 1-től indul. A külön megadott HEX-hez is az aktuális `EasySD/build/` könyvtár ROML-, PRG- és szimbólumfájljaival fut a teszt.
+
+A CRT-tesztek a KERNAL 901227-03 változatát és egy szabványos, egyetlen CHIP blokkot tartalmazó tesztképet használnak. A RAM-ba másolt CRT indulásakor a betöltő a KERNAL ellenőrzése után nullázza a `$8004` címen a `CBM80` azonosító első bájtját. A két belépési vektor és az SD-n lévő fájl változatlan. Az azonosítót futás közben ellenőrző vagy visszaíró programok eltérően viselkedhetnek. A teszt nem fedi le a bankváltós vagy Ultimax cartridge-eket.
+
+Siker esetén a kilépési kód 0. Hiba esetén a kód nem nulla, és futás közbeni hibánál látható a két CPU programcíme, az NMI-impulzusok, IO2-hozzáférések, resetek és szektorolvasások száma, valamint a kiválasztott EPROM-lap. A kiírt idő a bekapcsolás óta eltelt szimulált idő.
+
+## Mit modellez?
+
+- [board.js](board.js) az avr8js segítségével futtatja a 16 MHz-es AVR-t 2 KiB SRAM-mal. A Timer0, az A6-os analóg gomb, az SPI és az UART működését emulálja. A D4–D7 és A0–A3 kimenetek választják ki az EPROM lapját. A D2 az EXROM, a D8 az NMI, a D9 a RESET vezetéket kezeli. A C64 $DF00–$DFFF hozzáférései a D3 bemeneten megszakítást váltanak ki.
+- [c64.js](c64.js) a Sfotty 6502 magot használja a 6510 utasításainak végrehajtására. Modellezi a bankváltást, a ROM-okat, a PAL raszterszámlálót és a szükséges CIA-regisztereket. A két CPU közös szimulált időben fut.
+- [sd.js](sd.js) egy olvasásra szolgáló, memóriabeli FAT16 lemezt készít. A firmware saját SdFat kódja SPI-n keresztül olvassa a szektorokat. A fájlok fordított sorrendben kerülnek a kártyára.
+- [run.js](run.js) tartalmazza az ellenőrzéseket. A menü tartalmát közvetlenül a betöltés után összeveti a C64 RAM-jával. A tesztprogram minden lehetséges bájtértéket tartalmaz, és a saját fájlszámát írja a $C100 címre. A teszt ellenőrzi a kód futását és a betöltött bájtokat is.
+
+A modell a fenti adatátviteli útvonalak tesztelésére készült. A VIC-II buszfoglalását és képét, a SID hangját, a teljes CIA-t, a kártyaírást és az SD-kártyák változó késleltetését nem szimulálja. A WAV- és CVD-lejátszást nem ellenőrzi. Az elektromos hibák, érintkezési problémák és a valódi időzítési tartalék méréséhez továbbra is fizikai hardver kell.

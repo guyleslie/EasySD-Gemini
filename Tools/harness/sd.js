@@ -1,0 +1,127 @@
+// Minimal FAT16 superfloppy. Every cluster is one 512-byte sector.
+// Encode the long-name records before the corresponding short FAT entry.
+function writeLongName(disk, offset, name, alias) {
+  let checksum = 0;
+  for (const byte of Buffer.from(alias)) {
+    checksum = (((checksum >> 1) | (checksum << 7)) + byte) & 255;
+  }
+  const count = Math.ceil(name.length / 13);
+  for (let n = count; n > 0; n--) {
+    disk[offset] = n | (n === count ? 0x40 : 0);
+    disk[offset + 11] = 15;
+    disk[offset + 13] = checksum;
+    let index = (n - 1) * 13;
+    for (const pos of [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]) {
+      disk.writeUInt16LE(index === name.length ? 0 : index > name.length ? 0xffff : name.charCodeAt(index), offset + pos);
+      index++;
+    }
+    offset += 32;
+  }
+  return offset;
+}
+
+export function makeDisk(menu, files) {
+  const sectors = 8192, fatSize = 32, rootSize = 16;
+  const disk = Buffer.alloc(sectors * 512);
+  disk.set([0xeb, 0x3c, 0x90]);
+  disk.write('EASYSD  ', 3);
+  disk.writeUInt16LE(512, 11);
+  disk[13] = 1;
+  disk.writeUInt16LE(1, 14);
+  disk[16] = 2;
+  disk.writeUInt16LE(rootSize * 16, 17);
+  disk.writeUInt16LE(sectors, 19);
+  disk[21] = 0xf8;
+  disk.writeUInt16LE(fatSize, 22);
+  disk.write('FAT16   ', 54);
+  disk.writeUInt16LE(0xaa55, 510);
+  const fat = disk.subarray(512, (1 + fatSize) * 512);
+  fat.writeUInt32LE(0xfffffff8);
+  const root = 512 + 2 * fat.length;
+  const data = root + rootSize * 512;
+  let next = 2, offset = root;
+  function add(name, bytes, attr = 0x20) {
+    const start = next;
+    const end = start + Math.ceil(bytes.length / 512);
+    if (!bytes.length || end > fat.length / 2) throw Error('Invalid fixture size');
+    for (; next < end; next++) {
+      fat.writeUInt16LE(next + 1 === end ? 0xffff : next + 1, next * 2);
+    }
+    const [stem, ext] = name.split('.');
+    const alias = (stem.length > 8 ? 'LONG' + String(start).padStart(4, '0') : stem.padEnd(8)) + ext;
+    if (stem.length > 8) offset = writeLongName(disk, offset, name, alias);
+    if (offset >= data) throw Error('Fixture root directory overflow');
+    disk.write(alias, offset);
+    disk[offset + 11] = attr;
+    disk.writeUInt16LE(start, offset + 26);
+    disk.writeUInt32LE(bytes.length, offset + 28);
+    offset += 32;
+    disk.set(bytes, data + (start - 2) * 512);
+  }
+  if (menu) add('EASYSD.PRG', menu, 0x22); // hidden
+  for (let i = files.length - 1; i >= 0; i--) {
+    add(files[i].name, files[i].bytes);
+  }
+  disk.set(fat, 512 + fat.length);
+  return disk;
+}
+
+// SPI mode, SDHC block addressing. No host files are ever written.
+export class Card {
+  constructor(disk) {
+    this.disk = disk;
+    this.reads = 0;
+    this.present = true;
+    this.initAttempts = 0;
+    this.idle = true;
+    this.deselect();
+  }
+
+  deselect() {
+    this.command = [];
+    this.reply = [];
+    this.index = 0;
+    this.multi = null;
+  }
+
+  block(sector) {
+    if (sector >= this.disk.length / 512) throw Error('SD sector out of range: ' + sector);
+    this.reads++;
+    return [0xfe, ...this.disk.subarray(sector * 512, (sector + 1) * 512), 0xff, 0xff];
+  }
+
+  transfer(byte) {
+    if (this.index < this.reply.length) return this.reply[this.index++];
+    if (!this.command.length && (byte & 0xc0) !== 0x40) {
+      if (this.multi !== null) {
+        this.reply = this.block(this.multi++);
+        this.index = 0;
+      }
+      return 0xff;
+    }
+    this.command.push(byte);
+    if (this.command.length < 6) return 0xff;
+    const cmd = this.command[0] & 63;
+    const arg = Buffer.from(this.command).readUInt32BE(1);
+    this.command = [];
+    this.index = 0;
+    if (cmd === 0) this.initAttempts++;
+    if (!this.present) return 0xff;
+    // SdFat discards the first fill byte before sampling R1.
+    switch (cmd) {
+      case 0: this.idle = true; this.reply = [255, 1]; break;
+      case 8: this.reply = [255, 1, 0, 0, 1, 0xaa]; break;
+      case 55: this.reply = [255, Number(this.idle)]; break;
+      case 41: this.idle = false; this.reply = [255, 0]; break;
+      case 58: this.reply = [255, 0, 0xc0, 0xff, 0x80, 0]; break;
+      case 17:
+      case 18:
+        this.reply = [255, 0, ...this.block(arg)];
+        this.multi = cmd === 18 ? arg + 1 : null;
+        break;
+      case 12: this.multi = null; this.reply = [255, 0]; break;
+      default: throw Error('Unsupported SPI command CMD' + cmd);
+    }
+    return 0xff;
+  }
+}

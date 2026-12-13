@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { DECODE } from '@sfotty-pie/sfotty';
+import { Board, flashImage } from './board.js';
+import { Card, makeDisk } from './sd.js';
+
+const { values: args } = parseArgs({ options: {
+  roms: { type: 'string' }, hex: { type: 'string' }, trace: { type: 'boolean' },
+  scenario: { type: 'string', default: 'normal' }, 'drop-nmi': { type: 'string' },
+}});
+const build = fileURLToPath(new URL('../../EasySD/build/', import.meta.url));
+
+function loadRoms() {
+  const dir = args.roms || process.env.C64_ROMS || process.env.PATH.split(delimiter)
+    .map(bin => join(bin, '..', 'C64'))
+    .find(path => existsSync(join(path, 'kernal-901227-03.bin')));
+  if (!dir) throw Error('Use --roms PATH to specify the VICE C64 ROM directory.');
+  const roms = {
+    kernal: readFileSync(join(dir, 'kernal-901227-03.bin')),
+    basic: readFileSync(join(dir, 'basic-901226-01.bin')),
+    chargen: readFileSync(join(dir, 'chargen-901225-01.bin')),
+    cart: readFileSync(join(build, 'IRQLoaderRom.bin')),
+  };
+  assert.deepEqual(Object.values(roms).map(x => x.length), [8192, 8192, 4096, 65536]);
+  return roms;
+}
+
+function symbols(file) {
+  const labels = readFileSync(join(build, 'symbol', file), 'utf8');
+  return Object.fromEntries([...labels.matchAll(/^(\w+)\s*=\s*\$([a-f0-9]+)/gmi)]
+    .map(([, name, value]) => [name, parseInt(value, 16)]));
+}
+
+// Standard single-CHIP ROML. Increment $c100 at cold start, then spin.
+function cartridge() {
+  const crt = Buffer.alloc(80 + 8192);
+  crt.write('C64 CARTRIDGE   ');
+  crt.writeUInt32BE(64, 16);
+  crt.writeUInt16BE(0x100, 20);
+  crt[25] = 1;
+  crt.write('CHIP', 64);
+  crt.writeUInt32BE(16 + 8192, 68);
+  crt.writeUInt16BE(0x8000, 76);
+  crt.writeUInt16BE(8192, 78);
+  crt.set([9, 0x80, 9, 0x80, 0xc3, 0xc2, 0xcd, 0x38, 0x30,
+    0xee, 0, 0xc1, 0x4c, 0x0c, 0x80], 80);
+  return crt;
+}
+
+function simulate(scenario) {
+  console.log('EasySD / PAL C64  [' + scenario + ']');
+  const flash = flashImage(readFileSync(args.hex || join(build, 'harness/EasySD.ino.hex'), 'utf8'));
+  const missing = scenario === 'missing-menu';
+  const menu = readFileSync(join(build, missing ? 'warning.prg' : 'easysd.prg'));
+  const sym = symbols('easysd.txt');
+  // PRG at $2000: write its file number to $c100, then loop.
+  // Cross a sector boundary and exercise all 256 EPROM pages.
+  function probe(id) {
+    const bytes = Buffer.alloc(777);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (id + i) & 255;
+    bytes.set([0, 0x20, 0xa9, id, 0x8d, 0, 0xc1, 0x4c, 5, 0x20]);
+    return bytes;
+  }
+  const crt = scenario.startsWith('crt-');
+  const files = Array.from({ length: scenario === 'paging' ? 86 : 23 }, (_, i) => ({
+    name: 'TEST' + String(i + 1).padStart(2, '0') + '.PRG', bytes: probe(i + 1),
+  }));
+  if (crt) files[0] = { name: 'AUTO.CRT', bytes: cartridge() };
+  if (scenario === 'long-names') {
+    files[20].name = 'THE LONG GAME 01 - INTRO.PRG';
+    files[21].name = 'THE LONG GAME 01 - MUSIC.PRG';
+    files[22].name = 'ZZZ.PRG';
+  }
+  const card = new Card(makeDisk(missing ? null : menu, files));
+  card.present = scenario !== 'late-card';
+  const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']));
+  const { ram, cpu } = board.c64;
+  const at = addr => cpu.state === DECODE && cpu.PC === addr;
+  function checkBasic() {
+    assert.equal(board.c64.exrom, false);
+    const screen = ram.subarray(0x400, 0x400 + 1000);
+    assert.ok(screen.includes(Buffer.from([18, 5, 1, 4, 25, 46])), 'No BASIC READY. prompt');
+  }
+  function checkPage(index) {
+    const count = Math.min(21, files.length - index * 21);
+    assert.equal(ram[sym.CURPAGEINDEX], index);
+    assert.equal(ram[sym.DIRLOAD], count);
+    assert.equal(ram[sym.PAGECOUNT], Math.ceil(files.length / 21));
+    for (let i = 0; i < count; i++) {
+      const offset = sym.DIRLOAD + 2 + i * 32;
+      const { name } = files[index * 21 + i];
+      assert.equal(ram.toString('latin1', offset, offset + 31).split('\0')[0], name.slice(0, 31));
+      assert.equal(ram[offset + 31], name.endsWith('.CRT') ? sym.ENTRY_TYPE_CRT : sym.ENTRY_TYPE_PRG);
+    }
+  }
+  function key(code) {
+    // Queue one PETSCII key via the normal KERNAL keyboard buffer.
+    ram[0x277] = code;
+    ram[0xc6] = 1;
+  }
+  const pass = msg => console.log('[OK] ' + msg + ' (' + Math.round(board.ms) + ' ms)');
+  if (args.trace) {
+    const watch = new Set([0x8009, 0x033c, 0x080e, sym.PROT_Send, sym.SHOW_MEMORY_STATUS]);
+    cpu.onFetch = pc => {
+      if (watch.has(pc))
+        board.log('PC=$' + pc.toString(16) + ' A=' + cpu.A + ' NMI=' + board.nmi);
+    };
+  }
+  try {
+    // Allow all three SdFat 2 s timeouts and the SEL boot guard without a card.
+    board.run(card.present ? 3000 : 7500);
+    assert.equal(board.resets, 0);
+    assert.equal(board.nmi, 0);
+    checkBasic();
+    assert.ok(card.initAttempts > 0, 'No SPI CMD0');
+    if (!card.present) {
+      assert.equal(card.reads, 0);
+      card.present = true;
+      pass('BASIC without SD, inserted card');
+    } else {
+      assert.ok(card.reads > 0, 'No SPI block reads');
+      pass('Cold boot, SPI reads');
+    }
+    board.press(5);
+    board.run(50);
+    assert.equal(board.resets, 0, 'SEL bounce triggered a reset');
+    board.press(100);
+    assert.ok(board.run(2500, () => at(0x033c)), 'Loader stub timeout');
+    assert.ok(card.reads > 0, 'SD retry failed');
+    const base = menu.readUInt16LE();
+    assert.equal(board.resets, 1);
+    // Ten header bytes, a padded 256-byte launcher, then whole payload pages.
+    const menuPulses = 10 + 256 + Math.ceil((menu.length - 2) / 256) * 256;
+    assert.equal(board.nmi, menuPulses);
+    const mismatch = menu.subarray(2).findIndex((byte, i) => byte !== ram[base + i]);
+    if (mismatch !== -1) throw Error('Menu RAM mismatch at $' + (base + mismatch).toString(16));
+    pass('ROML loader, byte-exact menu transfer');
+    if (missing) {
+      const warning = symbols('Warning.s.txt');
+      assert.ok(board.run(500, () => at(warning.LOOP)), 'Warning screen timeout');
+      const title = ram.subarray(warning.TITLE1, warning.TITLE1 + 40);
+      assert.ok(ram.subarray(0x568, 0x568 + 40).equals(title), 'Warning text missing');
+      pass('Embedded warning displayed without EASYSD.PRG');
+      return board.nmi;
+    }
+    assert.ok(board.run(4000, () => at(sym.INPUT_GET)), 'Menu timeout');
+    assert.ok(board.io2 > 0, 'No C64 IO2 accesses');
+    assert.equal(board.nmi - menuPulses, 768 + 256 + 256, 'Directory/path/memory response length');
+    checkPage(0);
+    const footer = ram.toString('latin1', 0x7c3, 0x7e5).trim();
+    assert.match(footer, /^MCU SRAM:\d+B C64 STK: *\d+B FREE$/);
+    pass('IO2 handshake, sorted directory, ' + footer);
+    const lastRow = scenario === 'last-row';
+    const pages = scenario === 'paging' ? [1, 2, 3, 4, 3, 2, 1, 0] : [1, 0];
+    for (const index of pages) {
+      const start = board.ms, reads = card.reads;
+      key(index > ram[sym.CURPAGEINDEX] ? 0x2e : lastRow ? 0x91 : 0x2c);
+      assert.ok(board.run(1500, () => at(sym.INPUT_GET)), 'Page timeout');
+      board.log('Page ' + index + ': ' + (board.ms - start).toFixed(2) + ' ms, sectors=' + (card.reads - reads));
+      checkPage(index);
+    }
+    pass('Forward and backward paging');
+    key(13);
+    assert.ok(board.run(2500, () => !board.c64.exrom && at(crt ? 0x800c : 0x2005)), 'Launch timeout');
+    assert.equal(board.resets, 2);
+    const id = lastRow ? 21 : 1;
+    assert.equal(ram[0xc100], id);
+    if (!crt) {
+      const expected = probe(id).subarray(2);
+      assert.ok(ram.subarray(0x2000, 0x2000 + expected.length).equals(expected), 'PRG RAM mismatch');
+    }
+    pass(files[id - 1].name + ' loaded and executed');
+    board.run(200);
+    const external = scenario === 'crt-reset';
+    if (external) board.c64.reset();
+    else board.press(1200);
+    board.run(3000);
+    assert.equal(board.resets, external ? 2 : 3);
+    if (crt) assert.notEqual(ram[0xc100], 2, 'CRT cold-start ran again after reset');
+    checkBasic();
+    pass((external ? 'External reset' : 'Long SEL') + ' returns to BASIC');
+  } catch (e) {
+    console.error('t=' + board.ms.toFixed(3) + ' ms, AVR=$' + (board.avr.pc * 2).toString(16) +
+      ' C64=$' + cpu.PC.toString(16) + ' NMI=' + board.nmi + ' IO2=' + board.io2 +
+      ' resets=' + board.resets + ' sectors=' + board.card.reads + ' page=' + board.c64.page);
+    console.error('C64 $64-$72:', ram.subarray(0x64, 0x73).toString('hex'),
+      'NMI vector=$' + ram.readUInt16LE(0x318).toString(16));
+    throw e;
+  } finally {
+    if (args.trace) board.log('NMI=' + board.nmi + ' IO2=' + board.io2 + ' SPI blocks=' + card.reads);
+  }
+  return board.nmi;
+}
+
+try {
+  const scenarios = ['normal', 'late-card', 'missing-menu', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset'];
+  if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
+    throw Error('--drop-nmi requires a positive pulse number');
+  }
+  for (const name of args.scenario === 'all' ? scenarios : [args.scenario]) {
+    if (!scenarios.includes(name)) throw Error('Unknown scenario: ' + name);
+    const sent = simulate(name);
+    if (Number(args['drop-nmi']) > sent) throw Error('Requested NMI was never sent');
+  }
+} catch (error) {
+  console.error('[FAIL]', error.message);
+  process.exitCode = 1;
+}

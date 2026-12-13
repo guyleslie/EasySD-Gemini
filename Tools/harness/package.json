@@ -1,0 +1,12 @@
+{
+  "name": "easysd-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "dependencies": {
+    "@sfotty-pie/sfotty": "0.3.0",
+    "avr8js": "0.21.1"
+  }
+}

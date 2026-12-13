@@ -53,3 +53,4 @@ _ul
 .claude/
 # Python cache
 Tools/__pycache__/
+Tools/harness/node_modules/
