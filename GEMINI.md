@@ -6,7 +6,7 @@ constraints that are not obvious from the code. Always check the code itself —
 
 - **Current Version**: Post-v3.1.3 / v0.5-era firmware baseline (BASIC-first cold boot, PCB v3, 2026-04-18)
 - **Current stable hardware baseline**: boot to BASIC ✅, SEL -> menu ✅, directory navigation ✅, PRG loading ✅
-- **Current plugin status note**: the remaining known hardware fault is the plugin-class return path — WavPlayer and CvdPlayer fall through to `READY.` instead of returning to the menu, while KoalaDisplayer, which returns by a different route, works. PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
+- **Current plugin status note**: WavPlayer and CvdPlayer fell through to `READY.` on real hardware. The PC harness traced it to the plugin session handshake, the WavPlayer IRQ vector and the IO2 stream exit (`docs/NEXT_STEPS.md` section 2b); the fixes pass in the harness and still need a hardware run. KoalaDisplayer works. PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
 
 ---
 

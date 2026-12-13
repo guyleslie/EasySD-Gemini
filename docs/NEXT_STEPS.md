@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 28042 / 32768 B (85%, 4726 B free) | 1560 / 2048 B (488 B free) |
-| debug | 31350 / 32768 B (95%, 1418 B free) | 1564 / 2048 B (484 B free) |
+| release | 28076 / 32768 B (85%, 4692 B free) | 1560 / 2048 B (488 B free) |
+| debug | 31384 / 32768 B (95%, 1384 B free) | 1564 / 2048 B (484 B free) |
 
 The debug image is above the Nano's 30720 B board limit and only runs when
 flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
@@ -20,8 +20,9 @@ flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
 PRG/KOA/WAV/CVD plugins.
 
 Real hardware: cold boot, menu, directory navigation, PRG loading and
-KoalaDisplayer work. WavPlayer and CvdPlayer do not. PetsciiDisplayer was
-removed from the tree in `41b6a8f` and is not coming back.
+KoalaDisplayer work. WavPlayer and CvdPlayer did not; the PC harness found
+why, and the fixes in section 2b pass there but have not run on a C64 yet.
+PetsciiDisplayer was removed from the tree in `41b6a8f` and is not coming back.
 
 ---
 
@@ -90,27 +91,75 @@ never showed the name.
 
 Still open: the acceptance run — one SEL, navigate, launch WAV, return cycle on
 real hardware, with a log in which every line carries its data. The PC harness
-covers boot, menu, paging and PRG/CRT launch, but not plugins.
+covers boot, menu, paging, PRG/CRT launch and the WAV/CVD plugins.
 
 ---
 
-## 3. Measure before fixing
+## 2b. WAV and CVD — fixed in PC tests, verify on hardware
 
-Run capture set A from `docs/DEBUG_TOOLING.md` section 3.3 (plugin return path)
-with the log and the analyzer together. The goal is to distinguish, with
-evidence, between a menu transfer that never starts, one that starts too early
-relative to reset and EXROM, and one that completes but is never launched.
+The harness now runs both plugins from the menu (`wav`, `wav-digimax`, `cvd`
+scenarios): both CIAs, raster IRQ, VIC badlines, SID and DigiMax output are
+modelled, and the fixture card has a `/PLUGINS` folder. It found five faults,
+each of which alone stops playback:
+
+- **Plugin handshake.** Before `IN_TRANSMISSION` the receiver decodes bits by
+  polling and gave up after 2 ms without the next one, dropping the identifier
+  it had already accepted. WavPlayer recovers its media path between
+  `PROT_StartTalking` and its first command (2.3 ms), CvdPlayer sets up its
+  screen (~135 ms). Worse, both call `PROT_StartTalking` with the screen on,
+  where badlines stretch the 1.85 ms gap between bits to ~2.03 ms, so even the
+  identifier bytes failed. The plugin then read `$80AB` with the cartridge
+  hidden, took the RAM value as an error and fell back to `READY.` — the
+  hardware symptom. Fix in `CartInterface.cpp`: a 4 ms next-bit wait, the
+  identifier progress kept at a byte boundary, the stale timeout restarted at
+  the third identifier.
+- **WavPlayer IRQ vector.** The handler went to `$0314` while `$01=$35`, so the
+  CPU took the RAM vector at `$FFFE` and jumped into whatever was there. It now
+  goes to `$FFFE` itself, as CvdPlayer does.
+- **IO2 stream timeout race.** The loop read `millis()` before the timestamp the
+  ISR writes. An `/IO2` edge in between made the difference -1, which as an
+  unsigned value is a timeout: playback ended ~70 ms in. `StreamIdle()` reads
+  the timestamp first, atomically.
+- **`TIMSK2 = 0x02`** at the end of both streams enabled a Timer2 interrupt that
+  has no handler: `__bad_interrupt` jumps to address 0, a restart without a
+  reset. The harness did not model Timer2 before; it does now. Both writes are
+  gone (`millis()` is Timer0 on the ATmega328P).
+- **No way out of WAV playback.** The stream loop ignored SEL and the C64 reset
+  button, and with /EXROM low a reset booted the ROML loader. `StreamStop()`
+  leaves the stream for both; `loop()` then handles them as usual.
+
+Still open, measured in the harness: 9-11 of 3500 samples (~0.3%) arrive one
+sample late, or half-updated in DigiMax mode, because the `/IO2` ISR sometimes
+waits behind the Timer0 (`millis()`) ISR and sets the page after the C64 has
+read it, 6 us after the strobe. The collisions recur every ~19.5 ms (Timer0
+1.024 ms against the 91.35 us sample period), so expect a faint ~51 Hz click.
+Options: a hand-written INT1 handler instead of `attachInterrupt()`, whose
+wrapper alone costs ~3 us; or Timer0 off during the stream, which also stops
+the `millis()` timeouts SdFat relies on.
+
+Hardware acceptance: SOUND.WAV in both modes, SEL back to the menu, the C64
+reset button back to BASIC; a CVD to its end, then SEL to the menu.
 
 ---
 
-## 4. Fix the plugin return path
+## 3. Measure if the hardware still fails
 
-Only after step 3. The working KoalaDisplayer returns through an
-Arduino-driven re-invoke with `RestorePathIfProvided()` (`CartApi.cpp`),
-while WavPlayer and CvdPlayer return through `COMMAND_EXIT_TO_MENU` into
-`TransferMenu()`, which calls `dirFunc.ReInit()` and therefore also drops the
-current directory. Unifying the two
-paths on the Koala-style return is the likely fix.
+Only if the section 2b fixes do not hold on a real C64. Run capture set A from
+`docs/DEBUG_TOOLING.md` section 3.3 with the log and the analyzer together, to
+separate a session that never starts, a stream that stops, and a menu transfer
+that never begins after SEL.
+
+---
+
+## 4. Plugin return keeps the directory
+
+WavPlayer and CvdPlayer return through a short SEL (or, when their media file
+does not open, `COMMAND_EXIT_TO_MENU`) into `TransferMenu()`, which calls
+`dirFunc.ReInit()` and drops the current directory: the menu comes back at the
+root. KoalaDisplayer returns through an Arduino-driven re-invoke with
+`RestorePathIfProvided()` (`CartApi.cpp`) and keeps it. Unifying the two on
+the Koala-style return is a usability fix, no longer the cause of the
+`READY.` fall-through (section 2b).
 
 ---
 
@@ -221,10 +270,13 @@ the display around the receive because "NMI page receive is only stable with
 display off" — VIC badlines steal the cycles.
 
 **Why it matters beyond cosmetics.** This footer is the only place in the UI that
-exercises a full 256-byte NMI page transfer, the same path WAV and CVD streaming
-use. A machine that truncates the footer has a transfer margin problem that
-would equally corrupt streamed audio and video. Treat it as a lead on the
-WAV/CVD failures, not as a separate cosmetic issue.
+shows the result of a full 256-byte NMI page transfer, the path the menu, the
+directory pages and every PRG or plugin launch take. A machine that truncates
+the footer has a transfer margin problem there. The streaming plugins do not
+use it: WavPlayer and CvdPlayer read the page the AVR sets in answer to each
+`/IO2` strobe (section 2b). The PC harness models badlines now, so it can
+measure this margin: the AVR sends a byte every 60 us (59 C64 cycles), and a
+badline delays the NMI handler by up to 43 of them.
 
 **Proposed step: make the footer self-verifying.** The Arduino already sends 256
 deterministic bytes; put a known sentinel or checksum in the tail, have the menu

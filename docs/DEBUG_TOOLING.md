@@ -152,7 +152,9 @@ cartridge-port breakout is needed:
 
 ### 3.3 Capture sets (8 channels each)
 
-**A. Plugin return path** — the open WAV/CVD to `READY.` bug.
+**A. Plugin return path** — the WAV/CVD to `READY.` bug. The PC harness found
+its causes (`docs/NEXT_STEPS.md` section 2b); capture this set if the hardware
+still fails with those fixes.
 `PHI2, /RESET, /EXROM, /ROML, /NMI, /IO2, D7, TRACE`
 Answers: does `COMMAND_EXIT_TO_MENU` reach `TransferMenu()`; is /RESET actually
 pulsed; does /EXROM go low before the C64 starts fetching; does /ROML activity
@@ -170,9 +172,9 @@ decoded result, never the waveform that produced it.
 `PHI2, /NMI, /IO2, D0, D1, D2, D3, TRACE`
 Byte cadence, handshake latency and data-bus contention during WAV/CVD
 streaming. The cheapest trigger for this set is the menu memory-status footer:
-it is the only UI element that transfers a full 256-byte page, over the same
-path the streaming plugins use, and a truncated footer line means bytes were
-lost. See `docs/NEXT_STEPS.md` section 6.
+it is the only UI element that shows a full 256-byte NMI page transfer, and a
+truncated footer line means bytes were lost. The streaming plugins strobe
+`/IO2` for every byte instead, so their cadence is set by the C64. See `docs/NEXT_STEPS.md` section 6.
 
 **D. Cold boot** (from `Archive/docs/archive/COLD_BOOT_FAILURE_RETROSPECTIVE.md`).
 `/RESET, /EXROM, PHI2, /IRQ, /NMI, D0, AVR D9, SD CS`
@@ -207,10 +209,13 @@ release build never touches D0. Codes (`TRACE_*` in `EasySDLog.h`):
 | 8 | launch burst finished |
 | 9 | external C64 reset seen on D9 |
 
-A plugin return should therefore read 6, 2, 3, 4, 5 on the TRACE channel,
-with the C64 reset pulse between 2 and 3. The PC harness decodes the pin
-(`python Tools/build.py harness --debug --trace`) and checks that the first
-menu after power-up produces 1, 2, 3, 4, 5.
+WavPlayer and CvdPlayer are left with a short SEL, which reads 2, 3, 4, 5 on
+the TRACE channel, with the C64 reset pulse between 2 and 3. A plugin that
+gives up (its media file does not open) sends `COMMAND_EXIT_TO_MENU` first:
+6, 2, 3, 4, 5. The PC harness decodes the pin
+(`python Tools/build.py harness --debug --trace`) and checks 1, 2, 3, 4, 5 for
+the first menu after power-up, 2, 3, 4, 5 for SEL from a plugin and 9 for a
+C64 reset during WAV playback.
 
 Precondition: the Nano USB port must be unplugged, because D0 is also the
 USB-serial chip TX output — driving it while that chip drives it is contention.
