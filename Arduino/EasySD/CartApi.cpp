@@ -1284,6 +1284,14 @@ static bool StreamIdle() {
   return millis() - last > STREAM_TIMEOUT_MS;
 }
 
+// The IO2 stream has no end of its own: the C64 player reads padding forever.
+// Leave it when the C64 stops reading, when SEL goes down (loop() then treats
+// the press as usual: short = menu, long = BASIC) or when the C64 is being
+// reset, so loop() can hide the cartridge before the KERNAL looks for it.
+static bool StreamStop() {
+  return StreamIdle() || !selRead() || cartInterface.ExternalResetActive();
+}
+
 void CartApi::HandleStream() {
 
   // IO2 stream uses sharedBuf.io2.{stream1,stream2} directly; the buffers
@@ -1318,11 +1326,11 @@ void CartApi::HandleStream() {
      
       while(1) {
         while(usedBuffer == 0) {
-          if (StreamIdle()) goto out;
+          if (StreamStop()) goto out;
         }
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream1, DOUBLE_BUFFER_SIZE, padValue);
         while(usedBuffer == 1) {
-          if (StreamIdle()) goto out;
+          if (StreamStop()) goto out;
         }
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream2, DOUBLE_BUFFER_SIZE, padValue);
       }
