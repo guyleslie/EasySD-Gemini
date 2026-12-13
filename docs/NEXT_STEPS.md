@@ -11,7 +11,10 @@ Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.
 | | Flash | RAM |
 |---|---|---|
 | release | 28042 / 32768 B (85%, 4726 B free) | 1560 / 2048 B (488 B free) |
-| debug | 29920 / 32768 B (91%, 2848 B free) | 1564 / 2048 B (484 B free) |
+| debug | 31350 / 32768 B (95%, 1418 B free) | 1564 / 2048 B (484 B free) |
+
+The debug image is above the Nano's 30720 B board limit and only runs when
+flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
 
 `python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
 PRG/KOA/WAV/CVD plugins.
@@ -22,62 +25,72 @@ removed from the tree in `41b6a8f` and is not coming back.
 
 ---
 
-## 1. Validate the new serial backend on real hardware — BLOCKING
+## 1. Validate the serial log on real hardware — BLOCKING
 
 Owner: hardware side. Everything below depends on the log being trustworthy.
 
-Commit `1ffc393` replaced HardwareSerial with a polled TX-only UART and moved
-the `[LEVEL][CAT]` tag into a shared table. Output format is unchanged by
-design, but this has not yet run on a real C64.
+Commit `1ffc393` replaced HardwareSerial with a polled TX-only UART; step 2
+(below) then put the values into the lines. Neither has run on a real C64 yet.
+This is also the first real-hardware run of an image above 30720 B, the top
+2 KB that used to be reserved for Optiboot.
 
 ```bash
 deploy-serial-debug.bat
 python Tools/build.py arduino-monitor COM4
 ```
 
-Pass criteria: `[INFO][SYS] EasySD DEBUG boot` appears at power-up, a SEL press
-produces readable `[INFO][DIR]` navigation lines, and no garbled characters
-(garbling would mean the UBRR divisor is wrong).
+Pass criteria:
+
+- `0 [INFO][SYS] EasySD DEBUG boot rst=1` appears at power-up. `rst` is the
+  AVR reset cause; 1 is power-on, and 4 (brown-out) is worth noting on the
+  uEliteBoard64.
+- A SEL press produces `menu from / ram=...`, `image ... B read=1` and
+  `menu listening`, then readable `[INFO][DIR] RD pg=...` lines while paging.
+- No garbled characters (garbling would mean the UBRR divisor is wrong).
 
 Wire the monitor as described in `docs/DEBUG_TOOLING.md` section 1.2 — external
 USB-TTL adapter on TX + GND, the Nano USB port unplugged.
 
 ---
 
-## 2. Debug content rework (firmware)
+## 2. Debug content rework (firmware) — DONE in PC tests, verify on hardware
 
-The current debug output is systematically truncated: 23 call sites print a
-label and then expect a value from `LOG_PRINT`/`LOG_PRINTLN`, which the shipped
-debug profile compiles out (`LOG_ENABLE_RAW=0`). So `Unknown cmd` never shows
-the command byte, `chdir FAILED:` never shows the name, `RD` never shows the
-page index. That is the main reason the log does not help.
+Before: 23 call sites printed a label and expected the value from
+`LOG_PRINT`/`LOG_PRINTLN`, which the debug profile compiled out
+(`LOG_ENABLE_RAW=0`), so `Unknown cmd` never showed the byte and `chdir FAILED:`
+never showed the name.
 
-Budget: 2848 B free. The 800 B measured after the error screens (B10) was
-against the Nano board's 30720 B cap, which reserves 2 KB for a bootloader
-EasySD does not have; `build.py` now builds against the full 32 KB.
+- **Budget.** The 800 B left after B10 was measured against the Nano board's
+  30720 B cap, which reserves 2 KB for a bootloader EasySD does not have.
+  `build.py` now builds against the full 32 KB. The rework cost 1430 B of the
+  debug build; the release build is byte-identical.
+- **2.1 Values.** `LOGIV(cat, fmt, a[, b])` / `LOGEV(...)`: a PROGMEM format
+  string with `%u %d %x %s` (`%l` with `LOG_U32()`), both values passed in
+  registers, one formatter shared with `LOGI`/`LOGE`. All 23 sites converted;
+  the RAW macro family is gone.
+- **2.2 Plugin return path.** `exit->menu file=<plugin file still open>`,
+  `menu from <path dropped by ReInit> ram=<free SRAM>`, `image <bytes> B
+  read=<ok>`, `menu listening`; also `invoke <name>` / `invoke pg= row=`,
+  `launch <name> <bytes> B`, and `hs seen=<states> after <n> ms` for the
+  plugin handshake. The old per-state `hsst=` print ran inside the loop that
+  decodes the identifier bits by polling; enabled, it would have dropped bits,
+  so the states are now collected and logged once after the loop.
+- **2.3 Paging.** `RD pg= cnt=`, `RD items= slots=`, `RD base pg= wm=` (base
+  below the requested page means the boundary cache missed and pages were
+  replayed) and `RD wm <name>`.
+- **2.4 SD errors.** `SD FAIL`, `SD recover FAIL` and `Menu read` carry SdFat's
+  `err=` / `data=`.
+- **2.5 Markers.** Millisecond timestamp on every line, AVR reset cause (MCUSR)
+  in the boot line, `long SEL -> BASIC`, `C64 reset -> BASIC`.
+- **2.6 TRACE pin on D0.** Nine pulse-count markers, see
+  `docs/DEBUG_TOOLING.md` section 3.4. The PC harness decodes them and checks
+  the boot and first-menu sequence.
+- **2.7 FILE category** is on in the debug profile: `open <name>`,
+  `open FAIL <name>`, `File closed`.
 
-- **2.1 Make values first-class.** Typed emitters sharing one backend function,
-  for example `LOGS(cat, "msg", str)` and `LOGN(cat, "msg", num)`, so every line
-  carries its data without the RAW gate. Sites to convert:
-  `CartApi.cpp` 594-596, 618-619, 858-861, 888, 892, 1699, 1728, 1823, 1976,
-  1981; `DirFunction.cpp` 103, 184, 228, 247, 270, 420, 432.
-- **2.2 Instrument the plugin return path.** `COMMAND_EXIT_TO_MENU` arrival,
-  session state, `TransferMenu()` byte count and completion, path restore.
-  Today this path — the one that fails — has effectively no logging.
-- **2.3 Instrument directory paging.** Page index, entry count, watermark name,
-  slot count, and whether a rebuild was needed (see backlog B1/B2).
-- **2.4 SD error codes.** `sd.sdErrorCode()` / `sdErrorData()` instead of a bare
-  `SD FAIL - check card`.
-- **2.5 Session and boot markers**, plus an optional millisecond timestamp so
-  stalls and timeouts are visible.
-- **2.6 TRACE pin on D0.** Pulse-coded firmware event markers for the logic
-  analyzer; D0 is free now that the logger is TX-only. See
-  `docs/DEBUG_TOOLING.md` section 3.4.
-- **2.7 Re-enable the FILE category** in the debug profile — only three call
-  sites, and there is room now.
-
-Acceptance: one full SEL to navigate to launch WAV to return cycle produces a
-log in which every line carries its data.
+Still open: the acceptance run — one SEL, navigate, launch WAV, return cycle on
+real hardware, with a log in which every line carries its data. The PC harness
+covers boot, menu, paging and PRG/CRT launch, but not plugins.
 
 ---
 
@@ -93,7 +106,7 @@ relative to reset and EXROM, and one that completes but is never launched.
 ## 4. Fix the plugin return path
 
 Only after step 3. The working KoalaDisplayer returns through an
-Arduino-driven re-invoke with `RestorePathIfProvided` (`CartApi.cpp:1049`),
+Arduino-driven re-invoke with `RestorePathIfProvided()` (`CartApi.cpp`),
 while WavPlayer and CvdPlayer return through `COMMAND_EXIT_TO_MENU` into
 `TransferMenu()`, which calls `dirFunc.ReInit()` and therefore also drops the
 current directory. Unifying the two
@@ -186,9 +199,9 @@ a `return true` and a 1 us delay — neutered during the IRQHack64-style revert.
 Reported symptom: the footer line sometimes renders only half, a quarter, or a
 few characters.
 
-**What the footer contains** (`EasySDMenu.s:305`, `CartApi.cpp:508`):
+**What the footer contains** (`EasySDMenu.s:305`, `HandleGetMemoryStatus()` in `CartApi.cpp`):
 `   MCU SRAM:<n>B C64 STK:<m>B FREE`, where MCU SRAM is the AVR free SRAM
-(`SP - __bss_end`, `CartApi.cpp:97`) and C64 STK is the 6502 stack headroom from
+(`SP - __bss_end`, `FreeAvrSram()`) and C64 STK is the 6502 stack headroom from
 `TSX` (SP+1 bytes, range 0-256). Both are live measurements. Free BASIC RAM is
 not displayed at all, and would not be meaningful while the menu PRG is running
 in place of BASIC.
@@ -200,7 +213,7 @@ during the NMI page transfer cuts the printed line exactly there — the
 truncation length is simply where the first bad byte landed. That is the
 signature of random byte loss, not of a formatting bug.
 
-**This path is already known to be marginal.** `CartApi.cpp:107` records that
+**This path is already known to be marginal.** The comment above `CopyProgmemText()` in `CartApi.cpp` records that
 interleaving `pgm_read_byte` and arithmetic with `TransmitByteFast` "produced
 intermittent byte loss on the C64", which is why `fc4b6a8` moved to building the
 response in RAM and blasting a deterministic 256-byte burst. The menu disables

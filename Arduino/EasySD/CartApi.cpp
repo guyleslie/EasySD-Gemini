@@ -5,7 +5,7 @@
 #include "DirFunction.h"
 #include "EasySD.h"
 #include "FlashLib.h"
-#include "FreeStack.h"
+#include "FreeStack.h"  // __bss_end for FreeAvrSram()
 #include "DirSort.h"
 #include "EasySDLog.h"
 
@@ -345,11 +345,11 @@ void CartApi::HandleOpenFile() {
   }
 
   if (workingFile) {
-    LOGI(FILE, "File opened successfully");
+    LOGIV(FILE, "open %s", openName);
     LOG_LOAD_OPEN_OK();
     HandleResponse(SUCCESSFUL, 1);
   } else  {
-    LOGE(FILE, "File open failed");
+    LOGEV(FILE, "open FAIL %s", openName);
     LOG_LOAD_OPEN_FAIL();
     HandleResponse(FILE_CANNOT_BE_OPENED, 1);
   }
@@ -533,10 +533,13 @@ static bool CollectPage(uint8_t page, uint8_t capacity, uint8_t target) {
   uint8_t first = page;
   while (first && boundary(first).page != first) --first;
   uint16_t after = first ? boundary(first).idx : INVALID_DIR_IDX;
+  // base < page: the boundary cache missed and pages base..page-1 are replayed.
+  LOGIV(DIR, "RD base pg=%u wm=%u", first, after);
   for (uint8_t p = first; ; ++p) {
     char name[32];
     uint8_t isDir = 0;
     if (after != INVALID_DIR_IDX && !dirFunc.ReadSortName(after, name, &isDir)) return false;
+    if (p == page && after != INVALID_DIR_IDX) LOGIV(DIR, "RD wm %s", name);
     const uint8_t limit = p == page ? target : capacity - (p == 0 && dirFunc.InSubDir);
     uint8_t count = 0;
     dirFunc.Rewind();
@@ -570,10 +573,7 @@ void CartApi::HandleReadDirectory() {
   const uint8_t dataLength      = Arguments[1];
   const uint8_t startPage       = Arguments[2];
 
-  LOGI(DIR, "RD");
-  LOG_PRINT_F(" pg="); LOG_PRINT(startPage);
-  LOG_PRINT_F(" cnt="); LOG_PRINT(dirFunc.GetCount());
-  LOG_PRINT_F(" sub="); LOG_PRINTLN(dirFunc.InSubDir);
+  LOGIV(DIR, "RD pg=%u cnt=%u", startPage, dirFunc.GetCount());
 
   if (!m_argsOk || !numberOfEntries || numberOfEntries > PAGE_ROWS ||
       (uint16_t)dataLength * 256 < 2 + 32 * numberOfEntries) {
@@ -595,13 +595,11 @@ void CartApi::HandleReadDirectory() {
   const uint8_t pagePadValue = (dirFunc.GetCount() % numberOfEntries) > 0 ? 1 : 0;
   const uint8_t pageCount = (uint8_t)(dirFunc.GetCount() / numberOfEntries + pagePadValue);
 
-  LOG_PRINT_F(" items="); LOG_PRINT(currentItemsCount);
-  LOG_PRINT_F(" pages="); LOG_PRINTLN(pageCount);
-
   // ".." occupies sorted position 0 when in a subdirectory.
   const bool dotdotOnThisPage = (dirFunc.InSubDir != 0 && startingIndex == 0);
   // Number of real (non-"..") entries the sort scan must collect.
   const uint8_t scanTarget = currentItemsCount - (dotdotOnThisPage ? 1 : 0);
+  LOGIV(DIR, "RD items=%u slots=%u", currentItemsCount, scanTarget);
 
   if (startPage == 0 || s_pageSize != numberOfEntries) {
     InvalidatePageEntryCache();
@@ -727,11 +725,7 @@ void CartApi::HandleChangeDirectoryIndex() {
   const uint8_t pageIndex = Arguments[0];
   const uint8_t rowIndex = Arguments[1];
 
-  LOGI(DIR, "CDI");
-  LOG_PRINT_F(" pg="); LOG_PRINT(pageIndex);
-  LOG_PRINT_F(" row="); LOG_PRINT(rowIndex);
-  LOG_PRINT_F(" cnt="); LOG_PRINT(dirFunc.GetCount());
-  LOG_PRINT_F(" sub="); LOG_PRINTLN(dirFunc.InSubDir);
+  LOGIV(DIR, "CDI pg=%u row=%u", pageIndex, rowIndex);
 
   if (rowIndex >= 21) {
     LOGE(DIR, "CDI row>=21");
@@ -757,12 +751,10 @@ void CartApi::HandleChangeDirectoryIndex() {
 
   if (success) {
     InvalidatePageEntryCache();
-    LOGI(DIR, "CDI OK: ");
-    LOG_PRINTLN(dirFunc.currentPath);
+    LOGIV(DIR, "CDI OK %s", dirFunc.currentPath);
     HandleResponse(SUCCESSFUL, 1);
   } else {
-    LOGE(DIR, "CDI FAIL");
-    LOG_PRINT_F(" vis="); LOG_PRINTLN(visibleIndex);
+    LOGEV(DIR, "CDI FAIL vis=%u", visibleIndex);
     HandleResponse(DIR_NOT_FOUND, 1);
   }
 }
@@ -1052,6 +1044,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
   cartInterface.ResetC64();
   delay(200);
 
+  LOG_TRACE(TRACE_LAUNCH_BURST);
   noInterrupts();
   SendHeaderToAddress(0x00, 0xC0, 0x00, 0x20, transferPages, transferLength,
                       TYPE_STANDARD_PRG, cartInterface.TransferMode);
@@ -1071,6 +1064,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
   delayMicroseconds(30);
   workingFile.close();
   cartInterface.DisableCartridge();
+  LOG_TRACE(TRACE_LAUNCH_DONE);
 
   if (!mediaReadOk) {
     LOGE(SYS, "KOA read short");
@@ -1103,6 +1097,7 @@ void CartApi::HandleInvokeWithName() {
 
   // NUL-terminate the received filename (GetArgumentsDynamic does not do this).
   Arguments[2 + fileNameLength] = '\0';
+  LOGIV(SYS, "invoke %s", fileName);
 
   // Capture the user's CWD for error rollback and plugin/media launch. Standard
   // PRG launch intentionally does not restore menu directory state after reset.
@@ -1199,6 +1194,7 @@ void CartApi::HandleInvokeWithIndex() {
   const uint8_t rowIndex = Arguments[1];
   const uint8_t flags = Arguments[2];
   (void)flags;
+  LOGIV(SYS, "invoke pg=%u row=%u", pageIndex, rowIndex);
 
   if (rowIndex >= 21 ||
       s_pageEntryPage != pageIndex ||
@@ -1593,11 +1589,8 @@ void CartApi::HandleApi() {
         // also log per-command activity, but this single line is the canonical
         // record of what arrived from the C64 — useful for spotting timing
         // corruption (random unknown commands) and for cross-checking the
-        // [LOAD]/[FILE] traces that follow.
-        // (LOGI emits "[INFO][SYS] rx" with newline; the cmd value follows on
-        // the next line, matching the existing "Unknown cmd / cmd=N" pattern.)
-        LOGI(SYS, "rx");
-        LOG_PRINT_F(" cmd="); LOG_PRINTLN(command);
+        // [FILE]/[DIR] traces that follow.
+        LOGIV(SYS, "rx cmd=%u", command);
 
         switch(command) {
           case COMMAND_READ_FILE : HandleReadFile(); break;
@@ -1621,12 +1614,16 @@ void CartApi::HandleApi() {
           case COMMAND_STREAM : HandleStream();break;          
           case COMMAND_NI_STREAM : HandleNonInterruptedStream(); break;
           case COMMAND_READ_NEXT_CHUNK : HandleReadNextChunk(); break;
-          case COMMAND_EXIT_TO_MENU : TransferMenu();break;
+          case COMMAND_EXIT_TO_MENU :
+            // The plugin return path: did the plugin leave its file open?
+            LOG_TRACE(TRACE_EXIT_TO_MENU);
+            LOGIV(SYS, "exit->menu file=%u", workingFile.isOpen());
+            TransferMenu();
+            break;
           default:
             // False-positive handshake or line noise can inject random command
             // bytes. Drop session immediately so we don't block the main loop.
-            LOGE(SYS, "Unknown cmd");
-            LOG_PRINT_F(" cmd="); LOG_PRINTLN(command);
+            LOGEV(SYS, "Unknown cmd=%u", command);
             cartInterface.DisableCartridge();
             cartInterface.ResetReceive();
             lastSessionActivityMs = 0;
@@ -1711,6 +1708,9 @@ void CartApi::SendHeader(unsigned char startLow, unsigned char startHigh, unsign
 
 void CartApi::TransferMenu() {
   LOG_LOAD_MENU();
+  LOG_TRACE(TRACE_MENU_START);
+  // ReInit() below drops the current directory: record which one was lost.
+  LOGIV(SYS, "menu from %s ram=%u", dirFunc.currentPath, FreeAvrSram());
 
   cartInterface.EndListening();
 
@@ -1720,17 +1720,18 @@ void CartApi::TransferMenu() {
   InvalidatePageEntryCache();
   dirFunc.ReInit();
 
-  LOG_PRINT_F("Menu RAM="); LOG_PRINTLN(FreeStack());
   uint8_t error = OpenMenuFromSdRoot(workingFile);
   if (!error) {
     const bool readOk = SendMenuImage(0);
     workingFile.close();
     if (readOk) {
       cartInterface.StartListening();
+      LOG_TRACE(TRACE_SESSION_OPEN);
+      LOGI(SYS, "menu listening");
       return;
     }
     // The C64 is already running a menu with holes in it: replace it.
-    LOGE(SD, "Menu read error");
+    LOGEV(SD, "Menu read err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
     error = BOOT_ERR_READ;
   }
   TransferBootError(error);
@@ -1739,8 +1740,7 @@ void CartApi::TransferMenu() {
 // Shown only after a SEL press (or a plugin exit): a cold boot stays in BASIC.
 // No session is opened; SEL retries, a long SEL returns to BASIC.
 void CartApi::TransferBootError(uint8_t errorCode) {
-  LOGE(SYS, "Boot error screen");
-  LOG_PRINT_F(" code="); LOG_PRINTLN(errorCode);
+  LOGEV(SYS, "Boot error %u", errorCode);
   cartInterface.EndListening();
   SendMenuImage(errorCode);
 }
@@ -1786,6 +1786,7 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
   SendLoaderStub();
   #endif
 
+  LOG_TRACE(TRACE_MENU_BURST);
   noInterrupts();
   for (uint16_t i = 2; i < length; i++) {
     cartInterface.TransmitByteFast(byteAt(i));
@@ -1798,6 +1799,8 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
 
   delayMicroseconds(30);
   cartInterface.DisableCartridge();
+  LOG_TRACE(TRACE_MENU_DONE);
+  LOGIV(SYS, "image %u B read=%u", length, readOk);
   return readOk;
 }
 
@@ -1813,6 +1816,7 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
   if (workingFile ) {
     contentLength = workingFile.size();
     LOG_LOAD_LAUNCH(selectedFileName, contentLength);
+    LOGIV(SYS, "launch %s %u B", selectedFileName, contentLength);
 
     if (entryType == ENTRY_TYPE_CRT) {
       crtFile = 1;
@@ -1845,6 +1849,7 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
         high = workingFile.read();
     }
     
+    LOG_TRACE(TRACE_LAUNCH_BURST);
     noInterrupts();
     SendHeader(low, high, transferPages, transferLength, (crtFile ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG), cartInterface.TransferMode); 
 
@@ -1863,6 +1868,7 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
     cartInterface.DisableCartridge();  // EXROM HIGH immediately after transfer: C64 Kernal cold reset
                                        // (for CRT carts) runs entirely with EXROM=1 so RAMTAS can
                                        // correctly verify RAM at $8000-$9FFF and set MEMSIZ to 64 KB.
+    LOG_TRACE(TRACE_LAUNCH_DONE);
     workingFile.close();
 
     if (!readOk) {
@@ -1876,20 +1882,18 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
       cartInterface.StartListening();
 
       const unsigned long handshakeWaitStartMs = millis();
-      uint8_t lastLoggedState = 99;
+      // Bit n set: receive state n was seen, so the log shows how far the
+      // plugin's PROT_StartTalking got (0=IDLE, 1-3=IDENTIFIER_n_OK,
+      // 5=IN_TRANSMISSION). Logged only after the loop: before
+      // IN_TRANSMISSION each identifier bit is decoded here by polling, and a
+      // 5 ms UART line inside the loop would drop bits.
+      uint8_t statesSeen = 0;
       while ((unsigned long)(millis() - handshakeWaitStartMs) < 250UL) {
         uint8_t state = cartInterface.ReceiveHandler();
-        if (state != lastLoggedState) {
-          // Log every receiveState transition during the handshake wait so
-          // we can see how far the plugin's PROT_StartTalking progressed:
-          // 0=IDLE, 1=IDENTIFIER_1_OK, 2=IDENTIFIER_2_OK, 3=IDENTIFIER_3_OK,
-          // 5=IN_TRANSMISSION (HS OK).
-          LOG_PRINT_F("hsst="); LOG_PRINTLN(state);
-          lastLoggedState = state;
-        }
+        statesSeen |= (uint8_t)(1 << state);
         if (state == IN_TRANSMISSION) break;
       }
-      LOG_PRINT_F("hswait_end_ms="); LOG_PRINTLN(millis() - handshakeWaitStartMs);
+      LOGIV(SYS, "hs seen=%x after %u ms", statesSeen, (uint16_t)(millis() - handshakeWaitStartMs));
     }
 
     LOGI(PRG, "Launched - C64 running game");
@@ -1911,5 +1915,6 @@ void CartApi::ResetNoCartridge() {
   // stays IN_TRANSMISSION with the IO2 interrupt attached, and in BASIC a single
   // byte's worth of $DFxx accesses is executed as a command without a handshake.
   // The bus sequence is unchanged: EXROM HIGH, then the reset pulse.
+  LOGI(SYS, "long SEL -> BASIC");
   cartInterface.ReleaseToBasic(true);
 }

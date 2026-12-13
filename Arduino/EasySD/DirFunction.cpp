@@ -99,8 +99,7 @@ bool DirFunction::ResyncDirFromCwd() {
     m_dirFile.close();
   }
   if (!m_dirFile.openCwd()) {
-    LOGE(DIR, "openCwd FAIL after chdir to ");
-    LOG_PRINTLN(currentPath);
+    LOGEV(DIR, "openCwd FAIL %s", currentPath);
     return false;
   }
   m_dirFile.rewind();
@@ -181,7 +180,7 @@ bool DirFunction::GoBack() {
     }
   }
 
-  LOGI(DIR, "GoBack to: "); LOG_PRINTLN(s_goBackBuf);
+  LOGIV(DIR, "GoBack %s", s_goBackBuf);
 
   if (!NavigateToPath(s_goBackBuf)) {
     LOGE(DIR, "GoBack parent nav FAIL");
@@ -224,8 +223,7 @@ bool DirFunction::ChangeDirectory(char * directory) {
     }
   }
   if (!chdirOk) {
-    LOGE(DIR, "chdir FAILED: ");
-    LOG_PRINTLN(directory);
+    LOGEV(DIR, "chdir FAIL %s", directory);
     strcpy(currentPath, savedPath);
     pathDepth = savedDepth;
     InSubDir = (pathDepth > 0) ? 1 : 0;
@@ -243,8 +241,7 @@ bool DirFunction::ChangeDirectory(char * directory) {
   InSubDir = 1;
   pathDepth++;
   CountEntries();
-  LOGI(DIR, "Entered: ");
-  LOG_PRINTLN(currentPath);
+  LOGIV(DIR, "Entered %s", currentPath);
   return true;
 }
 
@@ -408,8 +405,7 @@ bool DirFunction::FindDirectoryNameByVisibleIndex(uint16_t visibleIndex,
     }
 
     if (!found) {
-      LOGE(DIR, "CDVI: index not found");
-      LOG_PRINT_F(" vis="); LOG_PRINTLN(visibleIndex);
+      LOGEV(DIR, "CDVI miss vis=%u", visibleIndex);
       Rewind();
       return false;
     }
@@ -420,8 +416,7 @@ bool DirFunction::FindDirectoryNameByVisibleIndex(uint16_t visibleIndex,
 
   strncpy(outName, lastFoundName, outSize - 1);
   outName[outSize - 1] = '\0';
-  LOGI(DIR, "CDVI found: ");
-  LOG_PRINTLN(outName);
+  LOGIV(DIR, "CDVI %s", outName);
   Rewind();
   return true;
 }

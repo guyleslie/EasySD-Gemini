@@ -15,15 +15,21 @@ deploy-serial-debug.bat                 # build + ISP upload debug firmware + SD
 python Tools/build.py arduino-monitor COM4
 ```
 
-Baud 57600. Format `[LEVEL][CATEGORY] message`.
+Baud 57600. Format `<millis> [LEVEL][CATEGORY] message`, every value in the same
+line. The first line after power-up is `0 [INFO][SYS] EasySD DEBUG boot rst=N`,
+where `rst` is MCUSR: 1 power-on, 2 external reset, 4 brown-out, 8 watchdog —
+no bootloader clears it first, so a brown-out caused by a load on the C64 5V
+rail shows up here. `millis()` stands still while a menu or launch burst runs
+with interrupts off, so the timestamps lag real time after each burst.
 
 Backend: polled, TX-only UART in `Arduino/EasySD/EasySDLog.cpp` — not
 HardwareSerial. Consequences worth knowing:
 
 - No UART interrupt exists, so logging cannot perturb the IO2 pulse decoder, and
-  a log call inside a `noInterrupts()` region is safe.
-- RX is not enabled. The AVR never reads the serial line, so `D0/RX` is a free
-  pin (see the trace-pin idea in section 3.4).
+  a log call inside a `noInterrupts()` region is safe — but it blocks: one
+  character takes 174 us, so a 40-byte line costs ~7 ms.
+- RX is not enabled. The AVR never reads the serial line, so `D0/RX` is free
+  and the debug build uses it as the TRACE pin (section 3.4).
 
 ### 1.1 The USB back-power hazard
 
@@ -181,13 +187,30 @@ KERNAL reset sequence with an unknown cartridge mapping. That is the open
 hypothesis in `docs/NEXT_STEPS.md` section 5; arm the capture before switching
 the C64 on, since the whole event is over before any firmware exists.
 
-### 3.4 TRACE pin — correlating firmware state with the waveform (PLAN)
+### 3.4 TRACE pin — correlating firmware state with the waveform
 
 The serial log says what the firmware *thinks* happened; the analyzer says what
-the wires *did*. One channel ties them together: drive `D0` (PD0) from the
-firmware at chosen events, pulse-count- or pulse-width-coded (1 pulse = entered
-`TransferMenu`, 2 = header sent, 3 = transfer complete, and so on). Two
-instructions per marker, no meaningful flash cost.
+the wires *did*. One channel ties them together: the debug build drives `D0`
+(PD0) at fixed events with a group of 1 us HIGH / 1 us LOW pulses; the pulse
+count is the event. A group ends when D0 stays low for 20 us or more. The
+release build never touches D0. Codes (`TRACE_*` in `EasySDLog.h`):
+
+| Pulses | Event |
+|---|---|
+| 1 | `setup()`: cartridge lines configured, logger up |
+| 2 | `TransferMenu()` entered (short SEL or plugin exit) |
+| 3 | menu header sent, data burst starts |
+| 4 | menu burst finished, EXROM released |
+| 5 | listening for the menu session |
+| 6 | `COMMAND_EXIT_TO_MENU` decoded |
+| 7 | PRG / plugin / KOA header sent, data burst starts |
+| 8 | launch burst finished |
+| 9 | external C64 reset seen on D9 |
+
+A plugin return should therefore read 6, 2, 3, 4, 5 on the TRACE channel,
+with the C64 reset pulse between 2 and 3. The PC harness decodes the pin
+(`python Tools/build.py harness --debug --trace`) and checks that the first
+menu after power-up produces 1, 2, 3, 4, 5.
 
 Precondition: the Nano USB port must be unplugged, because D0 is also the
 USB-serial chip TX output — driving it while that chip drives it is contention.

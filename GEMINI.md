@@ -226,9 +226,10 @@ are already 8.3 (`ELITE.KOA`) round-trip identically.
   if (fileNameLength < MAX_ARGUMENTS_LENGTH) fileName[fileNameLength] = 0;
   else fileName[MAX_ARGUMENTS_LENGTH-1] = 0;
   ```
-- Debug log format: `[LEVEL][CATEGORY] message` — e.g. `[INFO][SD] SD OK`, `[ERR][DIR] chdir failed`
-- Categories: `SYS`, `SD`, `DIR`, `FILE`, `PROTO`, `PRG`, `ERR`, `STR`, `EE`, `API`
-- `LOG_ENABLE_PRG` and `LOG_ENABLE_PROTO` are OFF by default (flash savings ~1.3KB)
+- Debug log format: `<millis> [LEVEL][CATEGORY] message` — e.g. `363 [INFO][DIR] Changed to ROOT`, `7264 [ERR ][DIR] chdir FAIL PLUGINS`
+- Categories: `SYS`, `SD`, `DIR`, `FILE`, `PROTO`, `PRG`, `ERR`
+- A line that needs data uses `LOGIV`/`LOGEV`: `LOGIV(DIR, "RD pg=%u cnt=%u", page, count)`. At most two values, each passed as `uint16_t`; `%s` takes a RAM string, `%l` a 32-bit value wrapped in `LOG_U32()`. Never log inside a `noInterrupts()` burst: polled TX costs ~7 ms per 40-byte line. Never log inside a loop that polls `ReceiveHandler()` for a handshake either: identifier bits are decoded by that polling, so a log line drops them. Once IN_TRANSMISSION, the IO2 ISR assembles bytes into a 31-byte queue and a log line is safe (one byte takes 4 ms or more).
+- `LOG_ENABLE_PRG` and `LOG_ENABLE_PROTO` are OFF by default
 
 ### Hardware Notes (PCB v3)
 - **Pin swap vs breadboard**: IO2=D3 (INT1), EXROM=D2 (PD2). Previously IO2=D2/INT0. PIND bitmask: IO2→0x08

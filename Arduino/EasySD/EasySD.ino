@@ -117,7 +117,7 @@ bool recoverSD() {
     // Retry after longer delay
     delay(200);
     if (!sd.begin(chipSelect, SPI_FULL_SPEED)) {
-      LOGE(SD, "SD recover FAIL");
+      LOGEV(SD, "SD recover FAIL err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
       return false;
     }
   }
@@ -143,7 +143,7 @@ static bool ensureCardReady() {
 void printSDStatus(bool sdInitSuccess) {
   if (!sdInitSuccess) {
     LOG_LOAD_SD_FAIL();
-    LOGE(SD, "SD FAIL - check card");
+    LOGEV(SD, "SD FAIL err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
   }
 }
 
@@ -153,7 +153,13 @@ void setup() {
   cartInterface.Init();
 
   LOG_BEGIN(57600);
-  LOGI(SYS, "EasySD DEBUG boot");
+  LOG_TRACE(TRACE_BOOT);
+  // rst = MCUSR: 1 power-on, 2 external, 4 brown-out, 8 watchdog. No bootloader
+  // runs before setup() to clear it, so it still holds this boot's cause.
+  LOGIV(SYS, "EasySD DEBUG boot rst=%x", MCUSR);
+#if defined(EASYSD_DEBUG_SERIAL) || defined(EASYSD_RELEASE_LOG)
+  MCUSR = 0;  // the flags accumulate: clear them so the next boot reports its own
+#endif
 
   pinMode(chipSelect, OUTPUT);
   digitalWrite(chipSelect, HIGH);
@@ -185,6 +191,7 @@ void loop() {
   const bool externalReset = cartInterface.ExternalResetActive();
   if (externalReset && !externalResetHeld) {
     cartInterface.EnterBasicSafeMode();
+    LOG_TRACE(TRACE_C64_RESET);
     LOGI(SYS, "C64 reset -> BASIC");
   }
   externalResetHeld = externalReset;

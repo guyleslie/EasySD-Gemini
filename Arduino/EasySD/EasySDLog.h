@@ -5,29 +5,44 @@
  * @file EasySDLog.h
  * @brief Logging for EasySD Arduino firmware
  *
- * Two levels only: LOGI (state transitions) and LOGE (errors).
+ * Two levels: LOGI (state transitions) and LOGE (errors). The V forms carry
+ * up to two values in the same line.
  * Zero overhead in release builds (compile-time gating via EASYSD_DEBUG_SERIAL).
  * Message strings live in PROGMEM - no RAM cost.
  *
  * USAGE:
- *   LOG_BEGIN(57600);                   // in setup()
- *   LOGI(SD, "Card OK");                // [INFO][SD] Card OK
- *   LOGE(DIR, "chdir failed");          // [ERR ][DIR] chdir failed
- *   LOG_PRINT_F("RAM: "); LOG_PRINTLN(FreeStack());
+ *   LOG_BEGIN(57600);                         // in setup()
+ *   LOGI(SD, "Card OK");                      // [INFO][SD] Card OK
+ *   LOGE(DIR, "chdir failed");                // [ERR ][DIR] chdir failed
+ *   LOGIV(DIR, "RD pg=%u cnt=%u", pg, cnt);   // [INFO][DIR] RD pg=1 cnt=40
+ *   LOGEV(DIR, "chdir fail %s", name);        // [ERR ][DIR] chdir fail GAMES
+ *   LOGIV(SYS, "menu %l B", LOG_U32(size));   // 32-bit value: takes both slots
+ *   LOG_TRACE(TRACE_MENU_START);              // pulse group on D0 (analyzer)
+ *
+ * V-form conversions, consumed left to right from the two value slots:
+ *   %u unsigned 16-bit   %d signed 16-bit   %x hex   %s RAM string
+ *   %l unsigned 32-bit built by LOG_U32() (uses both slots)
+ * Every value is passed as uint16_t, so a 32-bit value without LOG_U32() is
+ * truncated and a %s with a non-pointer prints garbage. There is no type check.
  *
  * CATEGORIES: SYS, SD, DIR, FILE, PROTO, PRG, ERR
  * Override LOG_ENABLE_* before including this header to select categories.
  *
  * FLASH BUDGET NOTES (ATmega328P, 32 KB):
  *   - The "[LEVEL][CAT] " tag is emitted from one shared PROGMEM table
- *     (easysdLogLine) instead of being baked into every message literal, where
+ *     (easysdLogLineV) instead of being baked into every message literal, where
  *     it would cost 12 flash bytes per call site.
+ *   - A V call passes all its values in registers (tag, format, two 16-bit
+ *     slots), so a value costs a few instructions at the call site and one
+ *     formatter is shared by every line.
  *   - Output goes through a polled TX-only UART writer, not HardwareSerial.
  *     The silent release build does not link HardwareSerial at all, so using it
  *     here charges the debug build for the full Print vtable, both USART ISRs,
  *     the ring buffers and the Serial object (~600 B flash, ~65 B RAM).
  *     Polled TX also cannot perturb the IO2 pulse decoder: no UART interrupt
  *     ever fires.
+ *   - Polled TX blocks: one character is 174 us at 57600 baud, so a 40-byte
+ *     line costs ~7 ms. Never log inside a noInterrupts() transfer burst.
  */
 
 //==============================================================================
@@ -59,6 +74,7 @@
   void easysdLogS32(int32_t v);
   void easysdLogHex(uint32_t v);
   void easysdLogLine(uint8_t tag, const char* msgP);
+  void easysdLogLineV(uint8_t tag, const char* fmtP, uint16_t a, uint16_t b);
 
   // Value printing: one overload set so call sites keep passing plain values.
   static inline void easysdLogVal(const char* s)   { easysdLogPuts(s); }
@@ -83,122 +99,119 @@
 
 #endif
 
-#ifdef EASYSD_DEBUG_SERIAL
+#if defined(EASYSD_DEBUG_SERIAL) || defined(EASYSD_RELEASE_LOG)
 
   //============================================================================
   // CATEGORY ENABLE FLAGS
-  // Set to 0 to save flash when debugging a specific subsystem.
+  // Debug: defaults below, overridden per build by Tools/build.py.
+  // Release-log: fixed to SYS/SD/DIR/ERR.
   //============================================================================
-  #ifndef LOG_ENABLE_SYS
+  #if defined(EASYSD_DEBUG_SERIAL)
+    #ifndef LOG_ENABLE_SYS
+      #define LOG_ENABLE_SYS    1
+    #endif
+    #ifndef LOG_ENABLE_SD
+      #define LOG_ENABLE_SD     1
+    #endif
+    #ifndef LOG_ENABLE_DIR
+      #define LOG_ENABLE_DIR    1
+    #endif
+    #ifndef LOG_ENABLE_FILE
+      #define LOG_ENABLE_FILE   1
+    #endif
+    #ifndef LOG_ENABLE_PRG
+      #define LOG_ENABLE_PRG    0  // default OFF — saves ~500B flash
+    #endif
+    #ifndef LOG_ENABLE_PROTO
+      #define LOG_ENABLE_PROTO  0  // reserved category, no call sites
+    #endif
+    #ifndef LOG_ENABLE_LOAD
+      #define LOG_ENABLE_LOAD   0  // concise user-facing load activity log
+    #endif
+    #ifndef LOG_ENABLE_ERR
+      #define LOG_ENABLE_ERR    1
+    #endif
+    #ifndef LOG_ENABLE_NI
+      #define LOG_ENABLE_NI     1  // CVD non-interrupted stream diagnostics
+    #endif
+    #ifndef LOG_ENABLE_TS
+      #define LOG_ENABLE_TS     1  // millis() timestamp at the start of each line
+    #endif
+    #ifndef LOG_ENABLE_TRACE
+      #define LOG_ENABLE_TRACE  1  // event pulses on D0 (needs the Nano USB unplugged)
+    #endif
+  #else
+    #undef  LOG_ENABLE_SYS
     #define LOG_ENABLE_SYS    1
-  #endif
-  #ifndef LOG_ENABLE_SD
+    #undef  LOG_ENABLE_SD
     #define LOG_ENABLE_SD     1
-  #endif
-  #ifndef LOG_ENABLE_DIR
+    #undef  LOG_ENABLE_DIR
     #define LOG_ENABLE_DIR    1
-  #endif
-  #ifndef LOG_ENABLE_FILE
-    #define LOG_ENABLE_FILE   1
-  #endif
-  #ifndef LOG_ENABLE_PRG
-    #define LOG_ENABLE_PRG    0  // default OFF — saves ~500B flash
-  #endif
-  #ifndef LOG_ENABLE_PROTO
-    #define LOG_ENABLE_PROTO  0  // default OFF — saves ~800B flash
-  #endif
-  #ifndef LOG_ENABLE_LOAD
-    #define LOG_ENABLE_LOAD   0  // concise user-facing load activity log
-  #endif
-  #ifndef LOG_ENABLE_ERR
+    #undef  LOG_ENABLE_FILE
+    #define LOG_ENABLE_FILE   0
+    #undef  LOG_ENABLE_PRG
+    #define LOG_ENABLE_PRG    0
+    #undef  LOG_ENABLE_PROTO
+    #define LOG_ENABLE_PROTO  0
+    #undef  LOG_ENABLE_LOAD
+    #define LOG_ENABLE_LOAD   0
+    #undef  LOG_ENABLE_ERR
     #define LOG_ENABLE_ERR    1
-  #endif
-  #ifndef LOG_ENABLE_RAW
-    #define LOG_ENABLE_RAW    0  // raw variable prints bypass categories; opt in only
-  #endif
-  #ifndef LOG_ENABLE_NI
-    #define LOG_ENABLE_NI     1  // CVD non-interrupted stream diagnostics
+    #undef  LOG_ENABLE_NI
+    #define LOG_ENABLE_NI     0
+    #undef  LOG_ENABLE_TS
+    #define LOG_ENABLE_TS     0
+    #undef  LOG_ENABLE_TRACE
+    #define LOG_ENABLE_TRACE  0
   #endif
 
   //============================================================================
-  // ERROR LEVEL (LOGE)
+  // LOGI / LOGE / LOGIV / LOGEV
+  // LOG_ENABLE_<cat> must expand to exactly 0 or 1: it is pasted into
+  // LOG_PICK_0 / LOG_PICK_1, which keep or drop the call.
   //============================================================================
-  #if LOG_ENABLE_SYS
-    #define LOGE_SYS_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_SYS, PSTR(msg))
-  #else
-    #define LOGE_SYS_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_SD
-    #define LOGE_SD_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_SD, PSTR(msg))
-  #else
-    #define LOGE_SD_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_DIR
-    #define LOGE_DIR_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_DIR, PSTR(msg))
-  #else
-    #define LOGE_DIR_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_FILE
-    #define LOGE_FILE_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_FILE, PSTR(msg))
-  #else
-    #define LOGE_FILE_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_PRG
-    #define LOGE_PRG_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_PRG, PSTR(msg))
-  #else
-    #define LOGE_PRG_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_PROTO
-    #define LOGE_PROTO_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_PROTO, PSTR(msg))
-  #else
-    #define LOGE_PROTO_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_ERR
-    #define LOGE_ERR_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_ERR, PSTR(msg))
-  #else
-    #define LOGE_ERR_IMPL(msg) ((void)0)
-  #endif
-  #define LOGE(cat, msg) LOGE_##cat##_IMPL(msg)
+  #define LOG_PICK_(on, call)  LOG_PICK2_(on, call)
+  #define LOG_PICK2_(on, call) LOG_PICK_##on(call)
+  #define LOG_PICK_1(call)     call
+  #define LOG_PICK_0(call)     ((void)0)
+
+  // One or two values; a missing second value is 0.
+  #define LOG_V2_(a, b, ...)   (uint16_t)(uintptr_t)(a), (uint16_t)(uintptr_t)(b)
+  #define LOG_VARGS_(...)      LOG_V2_(__VA_ARGS__, 0, 0)
+  #define LOG_U32(v)           (uint16_t)(uint32_t)(v), (uint16_t)((uint32_t)(v) >> 16)
+
+  #define LOGI(cat, msg) \
+    LOG_PICK_(LOG_ENABLE_##cat, easysdLogLine(LOGCAT_##cat, PSTR(msg)))
+  #define LOGE(cat, msg) \
+    LOG_PICK_(LOG_ENABLE_##cat, easysdLogLine(LOGLVL_ERR | LOGCAT_##cat, PSTR(msg)))
+  #define LOGIV(cat, fmt, ...) \
+    LOG_PICK_(LOG_ENABLE_##cat, easysdLogLineV(LOGCAT_##cat, PSTR(fmt), LOG_VARGS_(__VA_ARGS__)))
+  #define LOGEV(cat, fmt, ...) \
+    LOG_PICK_(LOG_ENABLE_##cat, easysdLogLineV(LOGLVL_ERR | LOGCAT_##cat, PSTR(fmt), LOG_VARGS_(__VA_ARGS__)))
 
   //============================================================================
-  // INFO LEVEL (LOGI)
+  // TRACE pin (D0 / PD0): pulse-count event markers for the logic analyzer.
+  // D0 is the UART RX pin, unused because the logger is TX-only. On the Nano
+  // it is also wired to the USB-serial chip TX through 1 k: unplug the Nano
+  // USB port while tracing (it must be unplugged for cold-boot work anyway).
   //============================================================================
-  #if LOG_ENABLE_SYS
-    #define LOGI_SYS_IMPL(msg) easysdLogLine(LOGCAT_SYS, PSTR(msg))
+  #define TRACE_BOOT           1  // setup(): cartridge lines configured
+  #define TRACE_MENU_START     2  // TransferMenu() entered
+  #define TRACE_MENU_BURST     3  // menu header sent, data burst starts
+  #define TRACE_MENU_DONE      4  // menu burst finished, EXROM released
+  #define TRACE_SESSION_OPEN   5  // listening for the menu session
+  #define TRACE_EXIT_TO_MENU   6  // COMMAND_EXIT_TO_MENU decoded
+  #define TRACE_LAUNCH_BURST   7  // PRG/plugin header sent, data burst starts
+  #define TRACE_LAUNCH_DONE    8  // launch burst finished
+  #define TRACE_C64_RESET      9  // external C64 reset seen on D9
+
+  #if LOG_ENABLE_TRACE
+    void easysdTraceBegin(void);
+    void easysdTrace(uint8_t pulses);
+    #define LOG_TRACE(code) easysdTrace(code)
   #else
-    #define LOGI_SYS_IMPL(msg) ((void)0)
+    #define LOG_TRACE(code) ((void)0)
   #endif
-  #if LOG_ENABLE_SD
-    #define LOGI_SD_IMPL(msg) easysdLogLine(LOGCAT_SD, PSTR(msg))
-  #else
-    #define LOGI_SD_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_DIR
-    #define LOGI_DIR_IMPL(msg) easysdLogLine(LOGCAT_DIR, PSTR(msg))
-  #else
-    #define LOGI_DIR_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_FILE
-    #define LOGI_FILE_IMPL(msg) easysdLogLine(LOGCAT_FILE, PSTR(msg))
-  #else
-    #define LOGI_FILE_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_PRG
-    #define LOGI_PRG_IMPL(msg) easysdLogLine(LOGCAT_PRG, PSTR(msg))
-  #else
-    #define LOGI_PRG_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_PROTO
-    #define LOGI_PROTO_IMPL(msg) easysdLogLine(LOGCAT_PROTO, PSTR(msg))
-  #else
-    #define LOGI_PROTO_IMPL(msg) ((void)0)
-  #endif
-  #if LOG_ENABLE_ERR
-    #define LOGI_ERR_IMPL(msg) easysdLogLine(LOGCAT_ERR, PSTR(msg))
-  #else
-    #define LOGI_ERR_IMPL(msg) ((void)0)
-  #endif
-  #define LOGI(cat, msg) LOGI_##cat##_IMPL(msg)
 
   //============================================================================
   // Concise load activity log
@@ -264,90 +277,15 @@
     #define LOG_NI_EXIT(reason) ((void)0)
   #endif
 
-  //============================================================================
-  // VARIABLE OUTPUT MACROS
-  //============================================================================
-  #if LOG_ENABLE_RAW
-    #define LOG_PRINT(x)        easysdLogVal(x)
-    #define LOG_PRINTLN(x)      do { easysdLogVal(x); easysdLogNewline(); } while(0)
-    #define LOG_PRINT_F(msg)    easysdLogPuts_P(PSTR(msg))
-    #define LOG_PRINTLN_F(msg)  do { easysdLogPuts_P(PSTR(msg)); easysdLogNewline(); } while(0)
-    #define LOG_HEX(x)          easysdLogHex(x)
-    #define LOG_DEC(x)          easysdLogVal(x)
-    #define LOG_NEWLINE()       easysdLogNewline()
-  #else
-    #define LOG_PRINT(x)        ((void)0)
-    #define LOG_PRINTLN(x)      ((void)0)
-    #define LOG_PRINT_F(msg)    ((void)0)
-    #define LOG_PRINTLN_F(msg)  ((void)0)
-    #define LOG_HEX(x)          ((void)0)
-    #define LOG_DEC(x)          ((void)0)
-    #define LOG_NEWLINE()       ((void)0)
-  #endif
-
-#elif defined(EASYSD_RELEASE_LOG)
-  //----------------------------------------------------------------------------
-  // RELEASE LOG BUILD — lightweight serial for field diagnosis
-  // Only DIR, SYS, SD, ERR categories active. ~1-2KB flash cost.
-  //----------------------------------------------------------------------------
-
-  // Release-log category selection (DIR/SYS/SD/ERR only)
-
-  #define LOGE_SYS_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_SYS, PSTR(msg))
-  #define LOGE_SD_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_SD, PSTR(msg))
-  #define LOGE_DIR_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_DIR, PSTR(msg))
-  #define LOGE_FILE_IMPL(msg) ((void)0)
-  #define LOGE_PRG_IMPL(msg) ((void)0)
-  #define LOGE_PROTO_IMPL(msg) ((void)0)
-  #define LOGE_ERR_IMPL(msg) easysdLogLine(LOGLVL_ERR | LOGCAT_ERR, PSTR(msg))
-  #define LOGE(cat, msg)       LOGE_##cat##_IMPL(msg)
-
-  #define LOGI_SYS_IMPL(msg) easysdLogLine(LOGCAT_SYS, PSTR(msg))
-  #define LOGI_SD_IMPL(msg) easysdLogLine(LOGCAT_SD, PSTR(msg))
-  #define LOGI_DIR_IMPL(msg) easysdLogLine(LOGCAT_DIR, PSTR(msg))
-  #define LOGI_FILE_IMPL(msg) ((void)0)
-  #define LOGI_PRG_IMPL(msg) ((void)0)
-  #define LOGI_PROTO_IMPL(msg) ((void)0)
-  #define LOGI_ERR_IMPL(msg) ((void)0)
-  #define LOGI(cat, msg)       LOGI_##cat##_IMPL(msg)
-
-
-  #define LOG_LOAD_MENU() ((void)0)
-  #define LOG_LOAD_LAUNCH(name, size) ((void)0)
-  #define LOG_LOAD_PATH(path) ((void)0)
-  #define LOG_LOAD_OPEN(name) ((void)0)
-  #define LOG_LOAD_OPEN_OK() ((void)0)
-  #define LOG_LOAD_OPEN_FAIL() ((void)0)
-  #define LOG_LOAD_INFO_SIZE(size) ((void)0)
-  #define LOG_LOAD_CLOSE() ((void)0)
-  #define LOG_LOAD_DONE() ((void)0)
-  #define LOG_LOAD_READ_BEGIN(pages) ((void)0)
-  #define LOG_LOAD_READ_RESULT_(status, pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_OK(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_EOF(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_STALL(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_NO_FILE() ((void)0)
-  #define LOG_LOAD_INFO_NO_FILE() ((void)0)
-  #define LOG_LOAD_SD_FAIL() ((void)0)
-  #define LOG_NI_START() ((void)0)
-  #define LOG_NI_BLOCK_SIZE(bytes) ((void)0)
-  #define LOG_NI_FIRST_TIMEOUT() ((void)0)
-  #define LOG_NI_EXIT(reason) ((void)0)
-
-  #define LOG_PRINT(x)         ((void)0)
-  #define LOG_PRINTLN(x)       ((void)0)
-  #define LOG_PRINT_F(msg)     ((void)0)
-  #define LOG_PRINTLN_F(msg)   ((void)0)
-  #define LOG_HEX(x)           ((void)0)
-  #define LOG_DEC(x)           ((void)0)
-  #define LOG_NEWLINE()        ((void)0)
-
 #else
   //----------------------------------------------------------------------------
   // RELEASE BUILD (silent) — zero overhead
   //----------------------------------------------------------------------------
   #define LOGE(cat, msg)        ((void)0)
   #define LOGI(cat, msg)        ((void)0)
+  #define LOGEV(cat, fmt, ...)  ((void)0)
+  #define LOGIV(cat, fmt, ...)  ((void)0)
+  #define LOG_TRACE(code)       ((void)0)
   #define LOG_LOAD_MENU()       ((void)0)
   #define LOG_LOAD_LAUNCH(name, size) ((void)0)
   #define LOG_LOAD_PATH(path)   ((void)0)
@@ -369,14 +307,7 @@
   #define LOG_NI_BLOCK_SIZE(bytes) ((void)0)
   #define LOG_NI_FIRST_TIMEOUT() ((void)0)
   #define LOG_NI_EXIT(reason)   ((void)0)
-  #define LOG_PRINT(x)          ((void)0)
-  #define LOG_PRINTLN(x)        ((void)0)
-  #define LOG_PRINT_F(msg)      ((void)0)
-  #define LOG_PRINTLN_F(msg)    ((void)0)
-  #define LOG_HEX(x)            ((void)0)
-  #define LOG_DEC(x)            ((void)0)
-  #define LOG_NEWLINE()         ((void)0)
 
-#endif // EASYSD_DEBUG_SERIAL
+#endif // EASYSD_DEBUG_SERIAL || EASYSD_RELEASE_LOG
 
 #endif // _EASYSDLOG_H

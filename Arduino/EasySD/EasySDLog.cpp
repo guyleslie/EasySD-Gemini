@@ -17,6 +17,7 @@
 
 #if defined(EASYSD_DEBUG_SERIAL) || defined(EASYSD_RELEASE_LOG)
 
+#include <Arduino.h>  // millis()
 #include <avr/io.h>
 
 //------------------------------------------------------------------------------
@@ -32,6 +33,9 @@ void easysdLogBegin(uint32_t baud) {
   UCSR0A = (uint8_t)(1 << U2X0);
   UCSR0C = (uint8_t)((1 << UCSZ01) | (1 << UCSZ00));  // 8N1
   UCSR0B = (uint8_t)(1 << TXEN0);                     // TX only, no interrupts
+#if LOG_ENABLE_TRACE
+  easysdTraceBegin();
+#endif
 }
 
 void easysdLogPutc(char c) {
@@ -110,13 +114,65 @@ static const char* const kCats[] PROGMEM = {
   kCatSys, kCatSd, kCatDir, kCatFile, kCatPrg, kCatProto, kCatErr
 };
 
+// One formatter for every line. A plain message is a format without '%', so
+// easysdLogLine() is a thin wrapper and the tag code exists once.
 // noinline: LTO would otherwise inline this back into every call site and undo
 // the code-size saving the shared table exists for.
-void __attribute__((noinline)) easysdLogLine(uint8_t tag, const char* msgP) {
+void __attribute__((noinline)) easysdLogLineV(uint8_t tag, const char* fmtP,
+                                              uint16_t a, uint16_t b) {
+#if LOG_ENABLE_TS
+  // Frozen while interrupts are off (menu and launch bursts): a jump in the
+  // timestamps across a burst is lost Timer0 overflows, not elapsed time.
+  easysdLogU32(millis());
+  easysdLogPutc(' ');
+#endif
   easysdLogPuts_P((tag & LOGLVL_ERR) ? kLvlErr : kLvlInfo);
   easysdLogPuts_P((const char*)pgm_read_ptr(&kCats[tag & 0x07]));
-  easysdLogPuts_P(msgP);
+  char c;
+  while ((c = (char)pgm_read_byte(fmtP++)) != 0) {
+    if (c != '%') {
+      easysdLogPutc(c);
+      continue;
+    }
+    const uint16_t v = a;
+    a = b;
+    switch ((char)pgm_read_byte(fmtP++)) {
+      case 'u': easysdLogU32(v); break;
+      case 'd': easysdLogS32((int16_t)v); break;
+      case 'x': easysdLogHex(v); break;
+      case 's': easysdLogPuts((const char*)(uintptr_t)v); break;
+      case 'l': easysdLogU32(((uint32_t)a << 16) | v); break;  // a holds the high slot
+      default: --fmtP; break;  // not a conversion: print what follows as text
+    }
+  }
   easysdLogNewline();
 }
+
+void __attribute__((noinline)) easysdLogLine(uint8_t tag, const char* msgP) {
+  easysdLogLineV(tag, msgP, 0, 0);
+}
+
+//------------------------------------------------------------------------------
+// TRACE pin (PD0)
+//------------------------------------------------------------------------------
+
+#if LOG_ENABLE_TRACE
+void easysdTraceBegin(void) {
+  PORTD &= (uint8_t)~_BV(PD0);
+  DDRD |= _BV(PD0);
+}
+
+// n pulses of 1 us HIGH / 1 us LOW. Writing PIND toggles the PORTD bit in one
+// instruction, so an interrupt between two toggles cannot corrupt PORTD (the
+// page-select code read-modify-writes PORTD only from the main loop).
+void easysdTrace(uint8_t pulses) {
+  do {
+    PIND = _BV(PD0);
+    __builtin_avr_delay_cycles(F_CPU / 1000000UL);
+    PIND = _BV(PD0);
+    __builtin_avr_delay_cycles(F_CPU / 1000000UL);
+  } while (--pulses);
+}
+#endif
 
 #endif

@@ -1055,23 +1055,22 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
 
     if debug_mode:
         # Log categories enabled in debug build (deploy-serial-debug.bat workflow):
-        #   SYS=1   protocol/state errors (Unknown cmd, Stale ident reset, Cmd timeout, HS OK)
-        #   SD=1    SD card errors (SD FAIL, SD recover FAIL)
-        #   DIR=1   directory navigation issues
-        #   LOAD=0  high-level [LOAD] events — disabled to fit ATmega328 flash budget
-        #   FILE=0  per-file open/close — disabled to fit ATmega328 flash budget
-        #   NI=0    CVD NI stream diagnostics — disabled to fit ATmega328 flash budget
-        #   RAW=0   numeric variable prints — disabled to fit ATmega328 flash budget
-        #   PRG=0   PRG-loader internal traces (verbose; not needed for KOA debugging)
+        #   SYS=1   protocol/session/launch/menu transfer, boot reset cause
+        #   SD=1    SD card errors, with SdFat error code/data
+        #   DIR=1   directory navigation and paging (page base, watermark)
+        #   FILE=1  file open (with name) / open failure / close
+        #   LOAD=0  legacy [LOAD] lines, duplicated by the SYS/FILE lines
+        #   NI=0    CVD NI stream diagnostics
+        #   PRG=0   PRG-loader internal traces
         #   PROTO=0 reserved category, no log calls in code
+        #   TS=1    millis() timestamp at the start of every line
+        #   TRACE=1 event pulses on D0 for the logic analyzer
         # See Arduino/EasySD/EasySDLog.h for the full list of LOG_ENABLE_* flags.
-        # With all categories enabled the debug build was ~32.4 KB (105%) and
-        # would not link.  The remaining DIR+SD+SYS+ERR set is sufficient for
-        # the navigation/protocol debugging workflow.
         log_flags = (
             "-DLOG_ENABLE_SYS=1 -DLOG_ENABLE_SD=1 -DLOG_ENABLE_DIR=1 "
-            "-DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_FILE=0 -DLOG_ENABLE_NI=0 "
-            "-DLOG_ENABLE_RAW=0 -DLOG_ENABLE_PRG=0 -DLOG_ENABLE_PROTO=0"
+            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_NI=0 "
+            "-DLOG_ENABLE_PRG=0 -DLOG_ENABLE_PROTO=0 "
+            "-DLOG_ENABLE_TS=1 -DLOG_ENABLE_TRACE=1"
         )
         common_flags = f"{serial_buffer_flags} {log_flags}"
     else:
