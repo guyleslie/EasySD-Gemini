@@ -360,32 +360,29 @@ function simulate(scenario) {
       // $DD01. Past the end of the file the firmware pads with $80.
       const log = digimax ? board.c64.portB : board.c64.sid;
       const first = log.length;
+      board.pageDelay = 0;
       board.run((WAV_SAMPLES + 500) * 90 / 985.248);
       const out = log.slice(first).filter(w => digimax || w[1] === 0x18);
       const expect = i => (i < WAV_SAMPLES ? sound[i] : 0x80) >> (digimax ? 0 : 4);
       assert.ok(out.length >= WAV_SAMPLES + 400, 'Playback stopped after ' + out.length + ' samples');
-      // A sample the AVR puts on the page lines after the C64 read it shows
-      // up as the previous one again, or half-way: SetPage() writes the high
-      // nibble (PORTD) before the low one (PORTC). Anything else is a broken
-      // stream.
-      let late = 0;
+      // Every sample exact. A byte the AVR puts on the page lines after the
+      // C64 has read them shows up as the previous one again: the INT1
+      // handler waited behind the Timer0 interrupt for longer than the gap
+      // between the plugin's /IO2 strobe and its ROML read (15 cycles in SID
+      // mode, 10 in DigiMax mode). pageDelay is the worst such wait seen.
       out.forEach(([, ...w], i) => {
         const value = w.at(-1);
-        if (value === expect(i)) return;
-        const previous = expect(i - 1), mixed = (expect(i) & 0xf0) | (previous & 15);
-        assert.ok(value === previous || (digimax && value === mixed), 'Sample ' + i + ' corrupt: $' +
-          value.toString(16) + ', expected $' + expect(i).toString(16));
-        late++;
+        assert.ok(value === expect(i), 'Sample ' + i + ': $' + value.toString(16) + ', expected $' +
+          expect(i).toString(16) + (value === expect(i - 1) ? ' (late)' : ''));
       });
-      assert.ok(late <= out.length / 100, late + ' late samples');
       // CIA1 timer A: 90 cycles per sample, 10947 Hz. The first frames still
       // have the screen, and so badlines, on.
       const gaps = out.slice(401).map((w, i) => w[0] - out[i + 400][0]);
       assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + Math.min(...gaps) + '-' + Math.max(...gaps));
       const mean = (out.at(-1)[0] - out[400][0]) / (out.length - 401);
       assert.ok(Math.abs(mean - 90) < 0.01, 'Mean sample period ' + mean);
-      pass(out.length + ' samples in order at 90 cycles, ' + late + ' late, then $80 padding' +
-        (digimax ? ' (DigiMax)' : ' (SID)'));
+      pass(out.length + ' samples exact at 90 cycles, page set at most ' + board.pageDelay.toFixed(1) +
+        ' us after /IO2, then $80 padding' + (digimax ? ' (DigiMax)' : ' (SID)'));
       if (digimax) {
         // The C64 reset button: the cartridge must be hidden before the KERNAL looks.
         const traces = board.traces.length;

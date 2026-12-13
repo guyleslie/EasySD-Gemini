@@ -28,6 +28,9 @@ export class Board {
     this.trace = trace;
     this.nmi = 0;
     this.io2 = 0;
+    // Longest time from an /IO2 edge to the last page-line change after it,
+    // in us. run.js resets it before it measures the WAV stream.
+    this.pageDelay = 0;
     this.resets = 0;
     this.held = false;
     this.phase = 0;
@@ -56,14 +59,20 @@ export class Board {
     d.setPin(3, true);
     this.portB = b;
     this.external = false;
+    let edgeAt = -1, page = -1;
     const c64 = this.c64 = new C64(roms, () => {
       this.io2++;
+      edgeAt = avr.cycles;
       d.setPin(3, false);
       avr.addClockEvent(() => d.setPin(3, true), 8);
     });
     const mapPage = () => {
       c64.page = (avr.data[portDConfig.PORT] & avr.data[portDConfig.DDR] & 0xf0)
                | (avr.data[portCConfig.PORT] & avr.data[portCConfig.DDR] & 15);
+      if (c64.page !== page) {
+        page = c64.page;
+        if (edgeAt >= 0) this.pageDelay = Math.max(this.pageDelay, (avr.cycles - edgeAt) / (AVR_HZ / 1e6));
+      }
       c64.exrom = d.pinState(2) === PinState.Low;
     };
     c.addListener(mapPage);
