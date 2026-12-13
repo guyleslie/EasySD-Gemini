@@ -178,7 +178,6 @@ uint8_t CartInterface::ReceiveHandler() {
           }
           receiveState = IN_TRANSMISSION;
           EnableCartridge();
-          LOGI(SYS, "HS OK");  // C64 PROT_StartTalking handshake completed
         break;
 
         case IN_TRANSMISSION :
@@ -188,7 +187,14 @@ uint8_t CartInterface::ReceiveHandler() {
       }
       
       bitMask = 1;
-      currentByte = 0;      
+      currentByte = 0;
+#if defined(EASYSD_DEBUG_SERIAL) || defined(EASYSD_RELEASE_LOG)
+      // The next argument can arrive during the polled UART write. Hand the
+      // ISR a fresh byte before logging, and never clear it after logging.
+      if (receiveState == IN_TRANSMISSION) {
+        LOGI(SYS, "HS OK");
+      }
+#endif
     }
 
     // Preserve the original edge-to-edge synchronization, but do not wedge the
