@@ -1,17 +1,17 @@
 # Next Steps
 
-Working plan, last updated 2026-12-13. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-14. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-13)
+## Status snapshot (measured 2026-12-14)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 28034 / 32768 B (85%, 4734 B free) | 1555 / 2048 B (493 B free) |
-| debug | 31348 / 32768 B (95%, 1420 B free) | 1559 / 2048 B (489 B free) |
+| release | 27812 / 32768 B (84%, 4956 B free) | 1555 / 2048 B (493 B free) |
+| debug | 31184 / 32768 B (95%, 1584 B free) | 1559 / 2048 B (489 B free) |
 
 The debug image is above the Nano's 30720 B board limit and only runs when
 flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
@@ -19,8 +19,8 @@ flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
 `python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
 PRG/KOA/WAV/CVD plugins.
 
-Real hardware: cold boot, menu, directory navigation, PRG loading and
-KoalaDisplayer work. WavPlayer and CvdPlayer did not; the PC harness found
+Real hardware: cold boot, menu, directory navigation, PRG loading (again on
+the INT1 firmware, 2026-12-14) and KoalaDisplayer work. WavPlayer and CvdPlayer did not; the PC harness found
 why, and the fixes in section 2b pass there but have not run on a C64 yet.
 PetsciiDisplayer was removed from the tree in `41b6a8f` and is not coming back.
 
@@ -157,6 +157,44 @@ error code twice; the firmware holds it for 1 ms.
 
 Hardware acceptance: SOUND.WAV in both modes, SEL back to the menu, the C64
 reset button back to BASIC; a CVD to its end, then SEL to the menu.
+
+---
+
+## 2c. PRG and CRT launch — reviewed, fixed in PC tests
+
+PRG launch works on real hardware with the INT1 firmware (2026-12-14). The
+launch path (`LoadAndLaunchOpenedFile`, `LoaderStub.65s`) was then reviewed
+and the harness got a `prg-types` scenario: a BASIC program with foreign line
+links (relinked, RUN to READY., `$2D` and `$AE` at its end), a hybrid from
+$0700 into its SYS line, 61 KB of machine code from $1000 to $FF7F under every
+ROM with a zero-padded last page, and an Ultimax CRT at $F000.
+
+Measured there: the loader's NMI handler takes at most 54 cycles (page end),
+and every byte leaves at least 23 cycles idle before the next NMI. A faster
+pace would cut that to a few cycles, and the harness cannot vouch for the
+electrical side, so the transfer timing stays.
+
+Fixed:
+
+- **PRGs the loader cannot place.** An empty or one-byte `.PRG` made the
+  firmware send 4 G bytes, about three days of NMIs; a two-byte one left the
+  C64 waiting for 256 pages. A PRG whose zero-padded last page reaches the NMI
+  vector at $0318 or the launcher at $033C (the $02A7 autostarts), or runs
+  past $FFFF, crashed the C64 mid-transfer. `CheckLaunchable()` now refuses
+  them before the reset: `FILE IS DAMAGED OR NOT SUPPORTED`, or
+  `PLUGIN DAMAGED: <name>` for a plugin.
+- **Invoke by name** opened the file after answering `SUCCESSFUL`; a failed
+  open left the menu at `JMP *` with the screen off. It now opens and checks
+  first.
+- **Ultimax CRTs** ran with `$01 = $34`, RAM over I/O as well, so the
+  cartridge could not reach the VIC, SID or CIAs. The launcher sets `$35` and
+  `SEI`.
+- The KOA header's end address was one too high (unused by the plugin). One
+  header routine and one NMI byte routine remain; unused transfer helpers are
+  gone.
+
+Hardware acceptance: a few PRGs as before; an empty `.PRG` shows the status
+line error; a single-chip Ultimax CRT, if one is at hand.
 
 ---
 
