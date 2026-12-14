@@ -308,6 +308,37 @@ function simulate(scenario) {
         board.log('PC=$' + pc.toString(16) + ' A=' + cpu.A + ' NMI=' + board.nmi);
     };
   }
+  // Every NMI transfer, all scenarios: the ROML handler takes its byte off the
+  // page lines with an LDA #imm (labels P1-P12). The AVR sets the next byte
+  // and pulls /NMI again 60 us after the edge, so a handler held up past that,
+  // by a badline for one, stores the next byte in this one's place. The byte
+  // a handler is owed is the page at the last edge before the CPU took the
+  // NMI, which is when it reads the vector at $fffa.
+  const loader = symbols('IRQLoader.txt');
+  const takes = new Set(Object.entries(loader).filter(([name]) => /^P\d+$/.test(name)).map(([, addr]) => addr));
+  let operand = -1, owed = -1, edge = 0, latestRead = 0;
+  const traceFetch = cpu.onFetch;
+  cpu.onFetch = pc => {
+    operand = takes.has(pc) && board.c64.exrom ? pc + 1 : -1;
+    if (traceFetch) traceFetch(pc);
+  };
+  const busRead = board.c64.read.bind(board.c64);
+  board.c64.read = (addr, options) => {
+    if (addr === 0xfffa) {
+      owed = board.nmiPage;
+      edge = board.nmiCycle;
+    } else if (addr === operand && cpu.RDY) {
+      operand = -1;
+      const cycles = board.c64.cycle - edge;
+      latestRead = Math.max(latestRead, cycles);
+      // Late even when the next byte happens to be the same one.
+      if (board.c64.page !== owed || board.nmiCycle !== edge) {
+        throw Error('NMI handler read $' + board.c64.page.toString(16) + ' for $' + owed.toString(16) + ' ' +
+          cycles + ' cycles after its edge, ' + (board.nmiCycle - edge) + ' after the next (NMI ' + board.nmi + ')');
+      }
+    }
+    return busRead(addr, options);
+  };
   try {
     // Allow all three SdFat 2 s timeouts and the SEL boot guard without a card.
     board.run(card.present ? 3000 : 7500);
@@ -649,6 +680,7 @@ function simulate(scenario) {
     throw e;
   } finally {
     if (args.trace) board.log('NMI=' + board.nmi + ' IO2=' + board.io2 + ' SPI blocks=' + card.reads);
+    if (latestRead) console.log('     NMI handlers read their byte at most ' + latestRead + ' cycles after the edge');
   }
   return board.nmi;
 }

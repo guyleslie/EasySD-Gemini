@@ -48,6 +48,8 @@ A `harness` cél újrafordítja a menüt, a ROML betöltőt, a beépített hibak
 | `cvd` | Egy generált, 20 blokkos (8000 bájtos) `VIDEO.CVD` lejátszása. Minden 400 bájtos NI-blokknak bájtpontosan kell megérkeznie, a lejátszónak a fájl végén meg kell állnia, a kártyának el kell rejtőznie, a SEL-nek pedig vissza kell töltenie a menüt. |
 | `all` | Mind a húsz eset külön bekapcsolással, az első hibáig. |
 
+Minden esetben ellenőrzi a teszt, hogy a ROML NMI-kezelője még az AVR következő bájtja előtt leolvassa a sajátját a lapvonalakról. Ha egy badline ennél tovább tartja fel, a következő bájt kerül a helyére. A teszt ilyenkor akkor is hibával leáll, ha a két bájt véletlenül megegyezik. A futás végén kiírja, legkésőbb hány ciklussal az él után olvasott a kezelő.
+
 Gyors ismétlés az utolsó harness fordítással, illetve saját HEX-fájllal és szándékos átviteli hibával külön-külön is lehetséges.
 
 ```powershell

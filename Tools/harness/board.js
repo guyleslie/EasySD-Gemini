@@ -34,6 +34,9 @@ export class Board {
     this.resets = 0;
     // Called with the C64 cycle of every falling /NMI edge the AVR drives.
     this.onNmi = null;
+    // The page lines and the C64 cycle at the last of those edges.
+    this.nmiPage = -1;
+    this.nmiCycle = 0;
     this.held = false;
     this.phase = 0;
     const b = new AVRIOPort(avr, portBConfig);
@@ -118,6 +121,8 @@ export class Board {
       const nmi = b.pinState(0) === PinState.Low;
       if (nmi && !previousNmi) {
         this.nmi++;
+        this.nmiPage = c64.page;
+        this.nmiCycle = c64.cycle;
         if (this.nmi === dropNmi) console.log('[INJECT] Dropped NMI #' + this.nmi);
         if (this.onNmi) this.onNmi(c64.cycle);
       }
