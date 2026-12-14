@@ -162,9 +162,14 @@ KERNAL_RESET
 	JMP $FCE2
 
 ULTIMAX_CART
-	; The Ultimax ROM was received into RAM at $E000-$FFFF.
-	; Set HIRAM=0 to expose that RAM, then jump through the reset vector.
-	LDA #$34					; HIRAM=0: $E000-$FFFF = RAM; I/O at $D000
+	; The Ultimax ROM was received into RAM at $E000-$FFFF. An Ultimax
+	; cartridge finds its ROMH there and I/O at $D000: $35 (LORAM=1,
+	; HIRAM=0, CHAREN=1) maps both. $34 put RAM over I/O as well, so the
+	; cartridge could not reach the VIC, SID or CIAs. Interrupts off as
+	; after a reset: the CIA1 timer IRQ is enabled above, and from here
+	; $FFFE is the cartridge's vector.
+	SEI
+	LDA #$35
 	STA $01
 	LDA #$00
 	STA BORDER
