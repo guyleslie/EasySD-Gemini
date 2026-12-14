@@ -34,22 +34,72 @@ function symbols(file) {
     .map(([, name, value]) => [name, parseInt(value, 16)]));
 }
 
-// Standard single-CHIP ROML. Increment $c100 at cold start, then spin.
-// A 16 KB CHIP is what the RAM launcher cannot run.
-function cartridge(size = 8192) {
+// Standard single-CHIP cartridge. ROML: increment $c100 at cold start, then
+// spin; a 16 KB CHIP is what the RAM launcher cannot run. Ultimax ROMH (any
+// load address but $8000): the reset vector starts code that sets the border
+// colour to 7 through I/O, writes $c3 to $c100 and spins.
+function cartridge(size = 8192, load = 0x8000) {
+  const ultimax = load !== 0x8000;
   const crt = Buffer.alloc(80 + size);
   crt.write('C64 CARTRIDGE   ');
   crt.writeUInt32BE(64, 16);
   crt.writeUInt16BE(0x100, 20);
-  crt[25] = size > 8192 ? 0 : 1;
+  // EXROM and GAME line states: 8 KB 0/1, 16 KB 0/0, Ultimax 1/0.
+  crt[24] = ultimax ? 1 : 0;
+  crt[25] = size > 8192 || ultimax ? 0 : 1;
   crt.write('CHIP', 64);
   crt.writeUInt32BE(16 + size, 68);
-  crt.writeUInt16BE(0x8000, 76);
+  crt.writeUInt16BE(load, 76);
   crt.writeUInt16BE(size, 78);
-  crt.set([9, 0x80, 9, 0x80, 0xc3, 0xc2, 0xcd, 0x38, 0x30,
-    0xee, 0, 0xc1, 0x4c, 0x0c, 0x80], 80);
+  if (ultimax) {
+    crt.set([0xa9, 7, 0x8d, 0x20, 0xd0, 0xa9, 0xc3, 0x8d, 0, 0xc1, 0x4c, (load + 10) & 255, (load + 10) >> 8], 80);
+    crt.writeUInt16LE(load, 80 + size - 4);
+  } else {
+    crt.set([9, 0x80, 9, 0x80, 0xc3, 0xc2, 0xcd, 0x38, 0x30,
+      0xee, 0, 0xc1, 0x4c, 0x0c, 0x80], 80);
+  }
   return crt;
 }
+
+// A PRG: the two-byte load address, then the parts.
+function prg(load, ...parts) {
+  return Buffer.concat([Buffer.from([load & 255, load >> 8]), ...parts.map(part => Buffer.from(part))]);
+}
+
+// Tokenized BASIC lines from `start`: [number, ...items], an item a token
+// byte or plain text. The line links are written as if the program had been
+// saved at `savedAt` (a VIC-20 or Plus/4 one at $1001), so the launcher has
+// to relink them as LOAD does. Tokens: = $b2, POKE $97, PEEK $c2, SYS $9e.
+function basic(start, lines, savedAt = start) {
+  const out = [];
+  let at = start;
+  for (const [number, ...items] of lines) {
+    const text = Buffer.concat(items.map(item => Buffer.from(typeof item === 'number' ? [item] : item, 'latin1')));
+    const next = at + 4 + text.length + 1;
+    const link = next + savedAt - start;
+    out.push(Buffer.from([link & 255, link >> 8, number & 255, number >> 8]), text, Buffer.from([0]));
+    at = next;
+  }
+  out.push(Buffer.from([0, 0]));
+  return Buffer.concat(out);
+}
+
+// prg-types. BASIC at $0801: store 42, VARTAB ($2d) and the LOAD end address
+// ($ae) at $c100-$c104, then end in READY.
+const BASIC_PROGRAM = basic(0x801, [
+  [10, 'A', 0xb2, '42:', 0x97, '49408,A'],
+  [20, 0x97, '49409,', 0xc2, '(45):', 0x97, '49410,', 0xc2, '(46)'],
+  [30, 0x97, '49411,', 0xc2, '(174):', 0x97, '49412,', 0xc2, '(175)'],
+], 0x1001);
+// Hybrid: loads at $0700, a SYS 2061 line at $0801, machine code at $080d
+// that writes $5a to $c100 and spins at $0812. RUN starts reading at $0800,
+// which must be 0 here as after LOAD.
+const HYBRID = Buffer.concat([noise(0x100, 4), Buffer.from([0]), basic(0x801, [[10, 0x9e, '2061']]),
+  Buffer.from([0xa9, 0x5a, 0x8d, 0, 0xc1, 0x4c, 0x12, 0x08])]);
+// Machine code at $1000-$ff7f: the last page is padded to $ffff, through the
+// ROML, BASIC, I/O and KERNAL areas. Writes $a5 to $c100 and spins at $1005.
+const BIG = noise(0xef80, 3);
+BIG.set([0xa9, 0xa5, 0x8d, 0, 0xc1, 0x4c, 5, 0x10]);
 
 // Deterministic noise: a byte slipped or repeated anywhere in a stream shows.
 function noise(length, seed) {
@@ -135,15 +185,34 @@ function simulate(scenario) {
     name: 'TEST' + String(i + 1).padStart(2, '0') + '.PRG', bytes: probe(i + 1),
   }));
   if (crt) files[0] = { name: 'AUTO.CRT', bytes: cartridge() };
-  // Launches the firmware refuses; there is no /PLUGINS folder on the card.
-  // [row, file, status line text]
+  // Launches the firmware refuses: [file, status line text]. /PLUGINS holds
+  // only an empty CVD plugin.
+  const damaged = 'FILE IS DAMAGED OR NOT SUPPORTED';
   const refused = [
-    [0, { name: 'BADPIC.KOA', bytes: Buffer.alloc(500, 1) }, 'FILE IS DAMAGED OR NOT SUPPORTED'],
-    [1, { name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
-    [2, { name: 'PICTURE.KOA', bytes: Buffer.alloc(10003, 1) }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
-    [3, { name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
+    [{ name: 'BADPIC.KOA', bytes: Buffer.alloc(500, 1) }, damaged],
+    [{ name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
+    [{ name: 'CLIP.CVD', bytes: Buffer.alloc(800) }, 'PLUGIN DAMAGED: CVDPLUGIN.PRG'],
+    // PRGs the RAM launcher cannot load: no data, the last page past $ffff,
+    // or a page over its NMI vector and launcher (an $02a7 autostart).
+    [{ name: 'EMPTY.PRG', bytes: Buffer.alloc(0) }, damaged],
+    [{ name: 'HEADONLY.PRG', bytes: prg(0x801) }, damaged],
+    [{ name: 'LOWLOAD.PRG', bytes: prg(0x2a7, Buffer.alloc(93, 0xea)) }, damaged],
+    [{ name: 'OVERTOP.PRG', bytes: prg(0xc000, Buffer.alloc(0x4100, 0xea)) }, damaged],
+    [{ name: 'PICTURE.KOA', bytes: Buffer.alloc(10003, 1) }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
+    [{ name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
   ];
-  if (launchErrors) files.splice(0, 4, ...refused.map(([, file]) => file));
+  if (launchErrors) {
+    files = [{ name: 'PLUGINS', files: [{ name: 'CVDPLUGIN.PRG', bytes: Buffer.alloc(0) }] },
+      ...refused.map(([file]) => file), ...files.slice(refused.length + 1)];
+  }
+  if (scenario === 'prg-types') {
+    files = [
+      { name: 'BASIC.PRG', bytes: prg(0x801, BASIC_PROGRAM) },
+      { name: 'BIG.PRG', bytes: prg(0x1000, BIG) },
+      { name: 'HYBRID.PRG', bytes: prg(0x700, HYBRID) },
+      { name: 'ULTIMAX.CRT', bytes: cartridge(4096, 0xf000) },
+    ];
+  }
   const media = MEDIA[scenario];
   const sound = noise(WAV_SAMPLES, 1);
   const video = noise(CVD_BLOCKS * CVD_BLOCK, 2);
@@ -448,7 +517,8 @@ function simulate(scenario) {
     if (launchErrors) {
       // Each refused launch must bring the menu back exactly as it was, cursor
       // on the entry, with the reason on the status line; the session stays up.
-      for (const [row, file, text] of refused) {
+      for (const [file, text] of refused) {
+        const row = files.indexOf(file);
         while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
         board.run(100);
         const screen = Buffer.from(ram.subarray(0x400, 0x400 + 960));
@@ -465,11 +535,80 @@ function simulate(scenario) {
         pass(file.name + ': ' + status);
       }
       // The session survives: the next launch works.
-      while (ram[sym.CURRENTROW] !== 4) keyWait(0x11);
+      const row = refused.length + 1;
+      while (ram[sym.CURRENTROW] !== row) keyWait(0x11);
       key(13);
       assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Launch timeout');
-      assert.equal(ram[0xc100], Number(files[4].name.slice(4, 6)));
-      pass(files[4].name + ' loaded and executed after the refusals');
+      assert.equal(ram[0xc100], Number(files[row].name.slice(4, 6)));
+      pass(files[row].name + ' loaded and executed after the refusals');
+      return board.nmi;
+    }
+    if (scenario === 'prg-types') {
+      // Launch `name` from the menu, run until `started`, check what it left.
+      function launch(name, started, check) {
+        const row = files.findIndex(file => file.name === name);
+        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+        const resets = board.resets, start = board.ms;
+        key(13);
+        assert.ok(board.run(8000, () => !board.c64.exrom && started()), name + ' launch timeout');
+        assert.equal(board.resets, resets + 1);
+        const ms = board.ms - start;
+        pass(name + ' ' + check() + ', started ' + Math.round(ms) + ' ms after RETURN');
+        checkSelToMenu('SEL after ' + name);
+      }
+      const end = 0x801 + BASIC_PROGRAM.length;
+      launch('BASIC.PRG', () => ram[0xc100] === 42, () => {
+        board.run(500);
+        checkBasic();
+        // Lines 20 and 30 run only if the line links were rebuilt.
+        assert.equal(ram.readUInt16LE(0xc101), end, 'VARTAB ($2d)');
+        assert.equal(ram.readUInt16LE(0xc103), end, 'LOAD end address ($ae)');
+        return 'relinked and RUN to READY, $2d = $ae = $' + end.toString(16);
+      });
+      launch('HYBRID.PRG', () => at(0x812), () => {
+        assert.equal(ram[0xc100], 0x5a);
+        assert.ok(ram.subarray(0x700, 0x700 + HYBRID.length).equals(HYBRID), 'Hybrid RAM mismatch');
+        return 'from $0700 RUN into its SYS 2061';
+      });
+      // The C64 side of every NMI: the handler, from the /NMI edge until the
+      // loader's wait loop runs again, and the idle time from there to the
+      // next edge. An edge before the loop runs again nests a second handler.
+      const ls = symbols('IRQLoader.txt');
+      let edge = 0, done = 0, inLoop = false, handler = 0, idle = Infinity;
+      board.onNmi = cycle => {
+        if (edge) {
+          assert.ok(done > edge, 'NMI ' + board.nmi + ' arrived during the previous handler');
+          idle = Math.min(idle, cycle - done);
+        }
+        edge = cycle;
+      };
+      const fetch = cpu.onFetch;
+      cpu.onFetch = pc => {
+        const loop = pc === ls.WAIT || pc === ls.WAIT + 2;
+        if (loop && !inLoop && edge) {
+          done = board.c64.cycle;
+          handler = Math.max(handler, done - edge);
+        }
+        inLoop = loop;
+        if (fetch) fetch(pc);
+      };
+      launch('BIG.PRG', () => at(0x1005), () => {
+        // The menu has NMI handlers of its own.
+        board.onNmi = null;
+        cpu.onFetch = fetch;
+        const expected = Buffer.from(BIG);
+        expected[0xc100 - 0x1000] = 0xa5;
+        const mismatch = expected.findIndex((byte, i) => byte !== ram[0x1000 + i]);
+        assert.equal(mismatch, -1, 'BIG.PRG RAM mismatch at $' + (0x1000 + mismatch).toString(16));
+        assert.ok(ram.subarray(0x10000 - 128).every(byte => byte === 0), 'Last page not zero-padded');
+        return '$1000-$ff7f byte-exact under every ROM, NMI handler at most ' + handler +
+          ' cycles, at least ' + idle + ' cycles idle before the next NMI';
+      });
+      launch('ULTIMAX.CRT', () => at(0xf00a), () => {
+        assert.equal(ram[0xc100], 0xc3);
+        assert.equal(board.c64.io[0x20], 7, 'Ultimax code cannot reach I/O');
+        return 'runs from RAM at $f000 with I/O';
+      });
       return board.nmi;
     }
     const lastRow = scenario === 'last-row';
@@ -515,7 +654,7 @@ function simulate(scenario) {
 }
 
 try {
-  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'crt-sel', 'crt-reset',
+  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'crt-sel', 'crt-reset',
     'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');

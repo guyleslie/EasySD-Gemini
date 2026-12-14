@@ -32,6 +32,8 @@ export class Board {
     // in us. run.js resets it before it measures the WAV stream.
     this.pageDelay = 0;
     this.resets = 0;
+    // Called with the C64 cycle of every falling /NMI edge the AVR drives.
+    this.onNmi = null;
     this.held = false;
     this.phase = 0;
     const b = new AVRIOPort(avr, portBConfig);
@@ -117,6 +119,7 @@ export class Board {
       if (nmi && !previousNmi) {
         this.nmi++;
         if (this.nmi === dropNmi) console.log('[INJECT] Dropped NMI #' + this.nmi);
+        if (this.onNmi) this.onNmi(c64.cycle);
       }
       previousNmi = nmi;
       c64.cartNmi = nmi && this.nmi !== dropNmi;

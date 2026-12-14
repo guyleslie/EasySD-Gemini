@@ -42,10 +42,12 @@ export function makeDisk(menu, files) {
   const data = rootStart + rootSize * 512;
   let next = 2;
   // Chain clusters for bytes and copy them in; returns the first cluster.
+  // An empty file has none: cluster 0, as FAT stores it.
   function store(bytes) {
+    if (!bytes.length) return 0;
     const start = next;
     const end = start + Math.ceil(bytes.length / 512);
-    if (!bytes.length || end > fat.length / 2) throw Error('Invalid fixture size');
+    if (end > fat.length / 2) throw Error('Invalid fixture size');
     for (; next < end; next++) {
       fat.writeUInt16LE(next + 1 === end ? 0xffff : next + 1, next * 2);
     }
