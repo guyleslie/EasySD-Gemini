@@ -110,28 +110,39 @@ Current firmware behavior from source:
 - Cold boot is IRQHack64-style: `IOSetup()` drives `/RESET` HIGH from the start (no AVR-held reset). The C64 cold-boots to BASIC on its own ~50 ms RC reset; AVR runs `delay(300)` + SD init + `cartApi.Init()` in parallel. By the time the user can press SEL, runtime is ready.
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
 - `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
-- After PRG launch transfers, the firmware closes the file, disables the cartridge, re-initializes runtime state, and resumes listening.
+- After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
+
+### PRG File Loading (ROML loader + RAM launcher)
+Every `.PRG` started from the menu, the menu itself and the plugins take the same path (`LoadAndLaunchOpenedFile()`, `SendMenuImage()`):
+1. `CheckLaunchable()` runs before the firmware answers `SUCCESSFUL`; a refusal leaves the menu up with the reason on the status line. A PRG needs at least one data byte, a load address at or above the launcher's end (`$033C + stub_len`), and a zero-padded last page that ends by `$FFFF`: the loader writes whole 256-byte pages while its NMI vector (`$0318`) and the launcher are live. A plugin that fails the check is reported as `PLUGIN_DAMAGED`.
+2. The AVR resets the C64 into the ROML loader (`IRQLoader.65s`, burned into the EPROM: changing it means a new EPROM), waits 200 ms (300 ms for the menu), then sends by NMI a 10-byte header (launch address, page count, start, end, type, NMI routine), the 256-byte launcher (`LoaderStub.65s`, padded with spaces, to `$033C`), then whole pages from the load address.
+3. The launcher sets `$2D`, `$2F` and `$AE` to the end address, restores the NMI and IRQ vectors, `$01=$37`, the display and device 8, then:
+   - load address `$0801`, or a hybrid below it whose range reaches `$0809` with the SYS token at `$0805`: relink (`$A533`), CLR, RUN. As after LOAD, a hybrid needs a zero at `$0800`;
+   - `$80xx`: the CBM80 path described under CRT below;
+   - `$E000` and up: the Ultimax path;
+   - anything else: `JMP` to the load address.
+4. Timing (PC harness, `prg-types`): the C64's NMI handler takes at most 54 cycles and each byte leaves at least 23 cycles idle before the next NMI. With the SD reads a byte takes ~68 µs: a 61 KB PRG starts 4.5 s after RETURN.
 
 ### CRT File Loading (RAM-copy cartridge launch)
 EasySD can launch a limited set of `.CRT` cartridge image files directly from the SD card. This is not cycle-accurate cartridge emulation: `LoadAndLaunchOpenedFile()` streams the CRT ROM bytes into C64 RAM, then `LoaderStub.65s` jumps into a RAM-copy launch path.
 
 **Mechanism:**
 1. Arduino detects `.crt`/`.CRT` extension and treats it as `TYPE_CARTRIDGE`.
-2. Load address is read from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77). Default fallback: `$8000`.
+2. `IsSupportedCrt()` has checked the image before the menu was answered: type 0, one CHIP packet, 8 KB at `$8000` or ending by `$FFFF` from `$E000` up. The load address comes from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77).
 3. ROM data is streamed from file offset 80 (64-byte CRT header + 16-byte CHIP header) to the C64 and written to RAM at the load address. C64 writes always reach underlying RAM even with EXROM low.
-4. `cartInterface.DisableCartridge()` is called **immediately** after the NMI transfer (before `workingFile.close()`), raising EXROM within ~30 µs. This ensures the Kernal cold reset's RAMTAS memory-test runs with EXROM high and correctly detects the full 64 KB RAM.
+4. `cartInterface.DisableCartridge()` is called **immediately** after the NMI transfer (before `workingFile.close()`), raising EXROM within ~30 µs. The ROML is gone before the launcher checks CBM80 at `$8004`, and a RAMTAS run by the cartridge or the KERNAL finds the full 64 KB RAM.
 5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): for a CRT, run the KERNAL reset prologue and call its CBM80 check at `$FD02`. On a match, clear the signature byte at `$8004` in RAM and jump through `($8000)`. This prevents a second launch on reset. A missing signature falls back to `$FCE2`. Carts that inspect or restore their own signature may behave differently.
-6. **ULTIMAX_CART branch** (`LoaderStub.65s`, load high byte `>= $E0`): sets `$01=$34` (HIRAM=0, exposes RAM at `$E000–$FFFF`), then `JMP ($FFFC)` through the reset vector stored in received RAM.
+6. **ULTIMAX_CART branch** (`LoaderStub.65s`, load high byte `>= $E0`): `SEI`, then `$01=$35` (RAM at `$E000–$FFFF`, I/O at `$D000`, as in Ultimax mode), then `JMP ($FFFC)` through the reset vector stored in received RAM. Until 2026-12-14 it set `$34`, which put RAM over I/O as well.
 
 **Supported CRT types:**
 - Simple standard 8 KB ROML-only carts (hw_type=0, EXROM=0, GAME=1) with a CBM80 signature that tolerate running from RAM after transfer.
-- Simple Ultimax-mode CRTs (EXROM=1, GAME=0) with the ROM image at `$E000` only when the code can tolerate the RAM-copy launch and does not depend on true GAME-low/Ultimax memory mapping after startup.
+- Simple Ultimax-mode CRTs (EXROM=1, GAME=0) with one ROMH image ending by `$FFFF` (8 KB at `$E000`, 4 KB at `$F000`) only when the code can tolerate the RAM-copy launch and does not depend on true GAME-low/Ultimax memory mapping after startup.
 
 **Known limitations:**
 - **16 KB cartridges** (EXROM=0, GAME=0): require GAME pin pulled low — EasySD PCB has only EXROM wired. Fundamentally unsupported with current hardware.
 - **Utility/monitor carts** that rely on an indirect RAM jump vector set up by Kernal init (e.g. 64MON uses `JMP ($A000)` where `$A000` holds an uninitialised value): incompatible with the RAM-copy approach.
 - **Carts that run RAMTAS and then continue executing ROML**: ASSEMBLM.CRT has CBM80 and cold-starts at `$801C`, but it calls `JSR $FD50` and then `JSR $800C`. On a real cartridge `$800C` is still ROM; in EasySD RAM-copy mode `$FD50` can wipe the copied `$8000-$9FFF` image, so it falls through/fails.
-- **True Ultimax games that depend on GAME-low mapping**: AVENGER.CRT has EXROM=1/GAME=0, load `$E000`, reset vector `$E035`. It starts executing, but later expects the real Ultimax memory map; EasySD v3 does not wire GAME and cannot keep a CRT image visible as ROM, so this is not generally software-fixable.
+- **True Ultimax games that depend on GAME-low mapping**: AVENGER.CRT has EXROM=1/GAME=0, load `$E000`, reset vector `$E035`. It starts executing, but later expects the real Ultimax memory map; EasySD v3 does not wire GAME and cannot keep a CRT image visible as ROM, so this is not generally software-fixable. This was seen with the `$01=$34` launcher, which also hid I/O from the cartridge: retest with `$35` before taking it as the GAME limit.
 - **Non-type-0 hardware types** (Ocean, EasyFlash, Action Replay, etc.): require custom bank-register init; not handled.
 - **No CBM80 signature** (ROML carts only): Kernal cold reset falls through to BASIC. Symptom: `READY.` prompt instead of game. A direct-vector fallback was tested conceptually but not retained because it does not address the observed ASSEMBLM/AVENGER failure modes and would add code for uncertain compatibility.
 

@@ -194,7 +194,9 @@ Fixed:
   gone.
 
 Hardware acceptance: a few PRGs as before; an empty `.PRG` shows the status
-line error; a single-chip Ultimax CRT, if one is at hand.
+line error; a single-chip Ultimax CRT, if one is at hand. AVENGER.CRT, filed
+in `GEMINI.md` as needing the real Ultimax map, ran with I/O hidden by `$34`:
+worth a retest.
 
 ---
 

@@ -12,7 +12,7 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 
 ## Features
 
-- Browse folders and load `.PRG` programs directly from SD card — a typical 50 KB game loads in about 3 seconds
+- Browse folders and load `.PRG` programs directly from SD card — a typical 50 KB game loads in about 4 seconds
 - Plugin system for additional file types — loaded on demand
 - Supported file formats: `.PRG`, `.KOA` (Koala graphics), `.WAV` (audio), `.CVD` (CVD video)
 - FAT16 / FAT32, any SD card capacity, long filenames supported
