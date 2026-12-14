@@ -887,24 +887,67 @@ static bool IsPluginPrgPath(const char* value) {
   return true;
 }
 
-static void SendHeaderToAddress(uint8_t launchLow, uint8_t launchHigh,
-                                uint8_t actualLow, uint8_t actualHigh,
-                                uint8_t transferPages, long dataLength,
-                                uint8_t type, uint8_t transferMode) {
-  long endAddress = (actualLow + actualHigh * 256L) + dataLength + 1;
-  uint8_t endHigh = endAddress / 256;
-  uint8_t endLow = endAddress % 256;
+// The ROML loader's ten-byte header: where the launcher jumps, the page
+// count, where the pages go, the end address the launcher hands to BASIC and
+// to programs that read LOAD's ($2D, $AE: the address after the last byte),
+// the launch type and the loader's NMI routine.
+static void SendHeader(uint16_t launch, uint16_t start, uint16_t length, uint8_t type) {
+  const uint16_t end = start + length;
+  const uint8_t header[10] = {
+    (uint8_t)launch, (uint8_t)(launch >> 8), (uint8_t)((length + 255) >> 8),
+    (uint8_t)start, (uint8_t)(start >> 8), (uint8_t)end, (uint8_t)(end >> 8),
+    type, CartInterface::TransferMode, 0,
+  };
+  for (uint8_t value : header) cartInterface.TransmitByteSlow(value);
+}
 
-  cartInterface.TransmitByteSlow(launchLow);
-  cartInterface.TransmitByteSlow(launchHigh);
-  cartInterface.TransmitByteSlow(transferPages);
-  cartInterface.TransmitByteSlow(actualLow);
-  cartInterface.TransmitByteSlow(actualHigh);
-  cartInterface.TransmitByteSlow(endLow);
-  cartInterface.TransmitByteSlow(endHigh);
-  cartInterface.TransmitByteSlow(type);
-  cartInterface.TransmitByteSlow(transferMode);
-  cartInterface.TransmitByteSlow(0);
+// The launcher (LoaderStub.65s), which the loader puts in the cassette buffer
+// at $033C and runs after the last page, padded to the 256 bytes it takes.
+static void SendLoaderStub() {
+  for (uint16_t i = 0; i < 256; i++) {
+    cartInterface.TransmitByteFast(i < stub_len ? pgm_read_byte(stubData + i) : 0x20);
+  }
+  cartInterface.ResetIndex();
+}
+
+// The RAM launcher runs what fits a plain ROML or Ultimax slot: a type 0
+// cartridge whose single CHIP packet is 8 KB at $8000 or ends by $FFFF from
+// $E000 up. Bank-switched and 16 KB images would start and then crash.
+static bool IsSupportedCrt(File& file) {
+  // CRT header and the first CHIP header. ni[130+] is free during command
+  // dispatch (see HandleOpenFile); a local copy would cost 80 B of stack.
+  uint8_t* head = sharedBuf.ni + 130;
+  if (!file.seek(0) || file.read(head, 80) != 80 ||
+      memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] || head[23] ||
+      memcmp_P(head + 64, PSTR("CHIP"), 4) != 0) {
+    return false;
+  }
+  const uint16_t load = ((uint16_t)head[76] << 8) | head[77];
+  const uint16_t size = ((uint16_t)head[78] << 8) | head[79];
+  if (size == 0 || file.size() != 80UL + size) return false;  // one CHIP only
+  if (load == 0x8000) return size <= 0x2000;
+  return load >= 0xE000 && 0x10000UL - load >= size;
+}
+
+// The loader writes whole 256-byte pages from the load address, the last one
+// padded with zeros, while its NMI vector ($0318) and the launcher it runs
+// next (from $033C) are live; a page past $FFFF wraps onto the zero page. So
+// a PRG it can run has a data byte and every page between the launcher and
+// $FFFF. Any other one crashed the C64 during the transfer, and an empty file
+// kept the firmware pulsing /NMI for about three days.
+static bool IsLoadablePrg(File& file) {
+  const uint32_t size = file.size();
+  uint8_t load[2];
+  if (size < 3 || size > 0x10000UL || !file.seek(0) || file.read(load, 2) != 2) return false;
+  const uint32_t start = load[0] | ((uint16_t)load[1] << 8);
+  const uint32_t pages = (size - 2 + 255) & ~255UL;
+  return start >= 0x033CUL + stub_len && start + pages <= 0x10000UL;
+}
+
+// Checked while the menu is still up and can show the refusal.
+static uint8_t CheckLaunchable(File& file, uint8_t type) {
+  if (type == ENTRY_TYPE_CRT) return IsSupportedCrt(file) ? SUCCESSFUL : UNSUPPORTED_CRT;
+  return type == ENTRY_TYPE_PRG && IsLoadablePrg(file) ? SUCCESSFUL : INVALID_CONTENT;
 }
 
 static bool RestorePathIfProvided(const char* returnPath) {
@@ -1031,9 +1074,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
     return;
   }
 
-  long transferLength = (long)((uint32_t)KOA_PLUGIN_ADDR - KOA_LOAD_ADDR + pluginPayloadSize);
-  long padBytes = (transferLength % 256 == 0) ? 0 : 256 - (transferLength % 256);
-  byte transferPages = (byte)(transferLength / 256 + (padBytes > 0 ? 1 : 0));
+  const uint16_t transferLength = KOA_PLUGIN_ADDR - KOA_LOAD_ADDR + pluginPayloadSize;
 
   LOGI(SYS, "KOA transfer");
   dirFunc.CloseDirHandle();  // not held open through the launch burst
@@ -1046,19 +1087,13 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
 
   LOG_TRACE(TRACE_LAUNCH_BURST);
   noInterrupts();
-  SendHeaderToAddress(0x00, 0xC0, 0x00, 0x20, transferPages, transferLength,
-                      TYPE_STANDARD_PRG, cartInterface.TransferMode);
-
-  #ifdef USERAMLAUNCHER
+  SendHeader(KOA_PLUGIN_ADDR, KOA_LOAD_ADDR, transferLength, TYPE_STANDARD_PRG);
   SendLoaderStub();
-  #endif
 
   bool mediaReadOk = TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE);
   TransmitZeroBytes(KOA_GAP_SIZE);
   TransmitMemoryBytes(pluginPayload, pluginPayloadSize);
-  if (padBytes > 0) {
-    TransmitZeroBytes((uint32_t)padBytes);
-  }
+  TransmitZeroBytes((uint8_t)-transferLength);  // the rest of the last page
   interrupts();
 
   delayMicroseconds(30);
@@ -1109,8 +1144,8 @@ void CartApi::HandleInvokeWithName() {
 
   // For absolute paths (e.g. "/PLUGINS/PRGPLUGIN.PRG"), the target file is NOT
   // in the current CWD — navigate to the parent directory so SdFat 2.x can open
-  // the basename reliably (absolute LFN paths are flaky in SdFat 2.x). The CWD
-  // stays at the parent into LoadAndLaunchFile so its sd.open() succeeds.
+  // the basename reliably (absolute LFN paths are flaky in SdFat 2.x). A
+  // launch leaves the CWD there; a refusal goes back to savedPath.
   const char* openName = fileName;
   if (fileName[0] == '/') {
     const char* lastSlash = strrchr(fileName, '/');
@@ -1160,31 +1195,24 @@ void CartApi::HandleInvokeWithName() {
     return;
   }
 
-  // Do NOT restore CWD here: LoadAndLaunchFile's sd.open(openName) needs the
-  // parent directory as CWD. Close the directory iterator copy before streaming
-  // so a large menu directory is not held open during the launch burst.
+  // Opened and checked from the parent directory, before the menu is gone.
+  // A plugin that cannot run is named on the menu's status line.
+  if (workingFile.isOpen()) workingFile.close();
+  workingFile = sd.open(openName, FILE_READ);
+  const uint8_t type = DetectEntryTypeFromName(openName);
+  const uint8_t refusal = workingFile ? CheckLaunchable(workingFile, type) : FILE_CANNOT_BE_OPENED;
+  if (refusal != SUCCESSFUL) {
+    workingFile.close();
+    dirFunc.NavigateToPath(savedPath);
+    HandleResponse(expectPluginSession ? PLUGIN_DAMAGED : refusal, 0);
+    return;
+  }
+
+  // Close the directory iterator copy before streaming so a large menu
+  // directory is not held open during the launch burst.
   dirFunc.CloseDirHandle();
   HandleResponse(SUCCESSFUL, 0);
-  LoadAndLaunchFile(openName, expectPluginSession);
-}
-
-// The RAM launcher runs what fits a plain ROML or Ultimax slot: a type 0
-// cartridge whose single CHIP packet is 8 KB at $8000 or ends by $FFFF from
-// $E000 up. Bank-switched and 16 KB images would start and then crash.
-static bool IsSupportedCrt(File& file) {
-  // CRT header and the first CHIP header. ni[130+] is free during command
-  // dispatch (see HandleOpenFile); a local copy would cost 80 B of stack.
-  uint8_t* head = sharedBuf.ni + 130;
-  if (!file.seek(0) || file.read(head, 80) != 80 ||
-      memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] || head[23] ||
-      memcmp_P(head + 64, PSTR("CHIP"), 4) != 0) {
-    return false;
-  }
-  const uint16_t load = ((uint16_t)head[76] << 8) | head[77];
-  const uint16_t size = ((uint16_t)head[78] << 8) | head[79];
-  if (size == 0 || file.size() != 80UL + size) return false;  // one CHIP only
-  if (load == 0x8000) return size <= 0x2000;
-  return load >= 0xE000 && 0x10000UL - load >= size;
+  LoadAndLaunchOpenedFile(openName, expectPluginSession, type);
 }
 
 void CartApi::HandleInvokeWithIndex() {
@@ -1222,18 +1250,19 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
-  // The directory handle stays open until the launch is certain: after a
-  // refusal the menu stays up and the next launch by index needs it.
-  if (selectedType == ENTRY_TYPE_CRT && !IsSupportedCrt(workingFile)) {
-    workingFile.close();
-    HandleResponse(UNSUPPORTED_CRT, 0);
-    return;
-  }
-
   // KOA files require a two-file transfer (media + KOAPLUGIN.PRG).
   // workingFile is already open; HandleKoalaInvokeFromOpenFile uses it directly.
   if (selectedType == ENTRY_TYPE_KOA) {
     HandleKoalaInvokeFromOpenFile(nullptr);
+    return;
+  }
+
+  // The directory handle stays open until the launch is certain: after a
+  // refusal the menu stays up and the next launch by index needs it.
+  const uint8_t refusal = CheckLaunchable(workingFile, selectedType);
+  if (refusal != SUCCESSFUL) {
+    workingFile.close();
+    HandleResponse(refusal, 0);
     return;
   }
 
@@ -1681,45 +1710,6 @@ void CartApi::HandleApi() {
 
 
 
-void CartApi::SendLoaderStub() {
-  #ifdef __AVR__
-  for (int i = 0;i<stub_len;i++) {
-    cartInterface.TransmitByteFast(pgm_read_byte(stubData + i));
-  }
-  #endif
-
-  #ifdef ESP8266
-  for (int i = 0;i<stub_len;i++) {
-    cartInterface.TransmitByteFast(*(stubData + i));
-  }
-  #endif
-
-
-  for (int i = stub_len;i<256;i++) {
-    cartInterface.TransmitByteFast(0x20); //Send space character
-  }
-
-  cartInterface.ResetIndex();
-}
-
-void CartApi::SendHeader(unsigned char startLow, unsigned char startHigh, unsigned char transferPages, long dataLength, unsigned char type, unsigned char transferMode) {
-  long endAddress = (startLow + startHigh*256) + dataLength;
-
-  unsigned char endHigh = endAddress/256;
-  unsigned char endLow = endAddress%256;
-  
-  cartInterface.TransmitByteSlow(startLow);
-  cartInterface.TransmitByteSlow(startHigh);
-  cartInterface.TransmitByteSlow(transferPages);
-  cartInterface.TransmitByteSlow(startLow);
-  cartInterface.TransmitByteSlow(startHigh);  
-  cartInterface.TransmitByteSlow(endLow);
-  cartInterface.TransmitByteSlow(endHigh);  
-  cartInterface.TransmitByteSlow(type); 
-  cartInterface.TransmitByteSlow(transferMode); //Reserved
-  cartInterface.TransmitByteSlow(0); //Reserved
-}
-
 void CartApi::TransferMenu() {
   LOG_LOAD_MENU();
   LOG_TRACE(TRACE_MENU_START);
@@ -1790,15 +1780,11 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
   delay(300);
 
   const uint8_t low = byteAt(0);
-  const uint8_t high = byteAt(1);
+  const uint16_t load = low | (byteAt(1) << 8);
   const uint16_t transferLength = length - 2;
-  SendHeader(low, high, (uint8_t)((transferLength + 255) >> 8), transferLength,
-             TYPE_MENU, cartInterface.TransferMode);
+  SendHeader(load, load, transferLength, TYPE_MENU);
   cartInterface.ResetIndex();
-  
-  #ifdef  USERAMLAUNCHER
   SendLoaderStub();
-  #endif
 
   LOG_TRACE(TRACE_MENU_BURST);
   noInterrupts();
@@ -1819,109 +1805,74 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
 }
 
 
+// Sends workingFile, opened and accepted by CheckLaunchable(), through the
+// ROML loader: the C64 is reset into it, takes the header and the launcher,
+// then whole pages from the load address. PRG: load address little-endian,
+// data from byte 2. CRT: the CHIP packet's load address big-endian at 76,
+// ROM data from 80.
 void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectPluginSession, uint8_t entryType) {
   const size_t BUF_SIZE = 16;
   uint8_t buf[BUF_SIZE];
   cartInterface.EndListening();
 
-  unsigned char crtFile = 0;
-  uint16_t contentLength = 0;
+  const bool crt = entryType == ENTRY_TYPE_CRT;
+  const uint8_t dataAt = crt ? 80 : 2;
+  workingFile.seek(crt ? 76 : 0);
+  workingFile.read(buf, 2);
+  const uint16_t load = crt ? (buf[0] << 8) | buf[1] : buf[0] | (buf[1] << 8);
+  const uint16_t length = workingFile.size() - dataAt;
+  workingFile.seek(dataAt);
+  LOG_LOAD_LAUNCH(selectedFileName, length + dataAt);
+  LOGIV(SYS, "launch %s %u B", selectedFileName, length + dataAt);
 
-  if (workingFile ) {
-    contentLength = workingFile.size();
-    LOG_LOAD_LAUNCH(selectedFileName, contentLength);
-    LOGIV(SYS, "launch %s %u B", selectedFileName, contentLength);
+  cartInterface.ResetIndex();
+  cartInterface.EnableCartridge();
+  cartInterface.ResetC64();
+  delay(200);
 
-    if (entryType == ENTRY_TYPE_CRT) {
-      crtFile = 1;
-      LOGI(PRG, "CRT");
+  LOG_TRACE(TRACE_LAUNCH_BURST);
+  noInterrupts();
+  SendHeader(load, load, length, crt ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG);
+  SendLoaderStub();
+  const bool readOk = TransmitFileBytes(workingFile, length, buf, BUF_SIZE);
+  TransmitZeroBytes((uint8_t)-length);  // the rest of the last page
+  interrupts();
+
+  // The C64 left the ROML for the launcher in the cassette buffer about
+  // 60 us after the last NMI. Hide the ROML before the launcher looks for
+  // CBM80 at $8004 or the program reads $8000-$9FFF.
+  delayMicroseconds(30);
+  cartInterface.DisableCartridge();
+  LOG_TRACE(TRACE_LAUNCH_DONE);
+  workingFile.close();
+
+  if (!readOk) {
+    LOGE(SYS, "PRG read short");
+  }
+
+  // Standard PRG/CRT/IRQ launch is final from the menu's point of view:
+  // do not rebuild directory state or navigate back into a large folder here.
+  // Media plugins are the only launches expected to talk back immediately.
+  if (expectPluginSession) {
+    cartInterface.StartListening();
+
+    const unsigned long handshakeWaitStartMs = millis();
+    // Bit n set: receive state n was seen, so the log shows how far the
+    // plugin's PROT_StartTalking got (0=IDLE, 1-3=IDENTIFIER_n_OK,
+    // 5=IN_TRANSMISSION). Logged only after the loop: before
+    // IN_TRANSMISSION each identifier bit is decoded here by polling, and a
+    // 5 ms UART line inside the loop would drop bits.
+    uint8_t statesSeen = 0;
+    while ((unsigned long)(millis() - handshakeWaitStartMs) < 250UL) {
+      uint8_t state = cartInterface.ReceiveHandler();
+      statesSeen |= (uint8_t)(1 << state);
+      if (state == IN_TRANSMISSION) break;
     }
+    LOGIV(SYS, "hs seen=%x after %u ms", statesSeen, (uint16_t)(millis() - handshakeWaitStartMs));
+  }
 
-    // For CRT: read load address from CHIP packet header (bytes 76-77, big-endian),
-    // then seek to ROM data at byte 80.  Default values cover the non-CRT path.
-    unsigned char low = 0;
-    unsigned char high = 0x80;
-    if (crtFile) {
-      workingFile.seek(76);          // CHIP load address: high byte at 76 (big-endian)
-      high = workingFile.read();
-      low  = workingFile.read();
-      workingFile.seek(80);          // advance file pointer to ROM data
-    }
-
-    long transferLength = crtFile ? contentLength - 80 : contentLength - 2;
-    long padBytes = (transferLength%256==0) ? 0 : 256 - transferLength%256; 
-    byte transferPages = (byte)(transferLength/256 + (padBytes>0 ? 1 : 0));
-    cartInterface.ResetIndex();
-    cartInterface.EnableCartridge();
-    cartInterface.ResetC64();
-  
-    delay(200);
-    //delay(500);
-    
-    if (!crtFile) {
-        low  = workingFile.read();   // PRG load address: little-endian (low first)
-        high = workingFile.read();
-    }
-    
-    LOG_TRACE(TRACE_LAUNCH_BURST);
-    noInterrupts();
-    SendHeader(low, high, transferPages, transferLength, (crtFile ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG), cartInterface.TransferMode); 
-
-    #ifdef  USERAMLAUNCHER
-    SendLoaderStub();
-    #endif
-
-    bool readOk = TransmitFileBytes(workingFile, (uint32_t)transferLength, buf, BUF_SIZE);
-        
-    if (padBytes>0) {
-      TransmitZeroBytes((uint32_t)padBytes);
-    }
-    interrupts();
-
-    delayMicroseconds(30);
-    cartInterface.DisableCartridge();  // EXROM HIGH immediately after transfer: C64 Kernal cold reset
-                                       // (for CRT carts) runs entirely with EXROM=1 so RAMTAS can
-                                       // correctly verify RAM at $8000-$9FFF and set MEMSIZ to 64 KB.
-    LOG_TRACE(TRACE_LAUNCH_DONE);
-    workingFile.close();
-
-    if (!readOk) {
-      LOGE(SYS, "PRG read short");
-    }
-
-    // Standard PRG/CRT/IRQ launch is final from the menu's point of view:
-    // do not rebuild directory state or navigate back into a large folder here.
-    // Media plugins are the only launches expected to talk back immediately.
-    if (expectPluginSession) {
-      cartInterface.StartListening();
-
-      const unsigned long handshakeWaitStartMs = millis();
-      // Bit n set: receive state n was seen, so the log shows how far the
-      // plugin's PROT_StartTalking got (0=IDLE, 1-3=IDENTIFIER_n_OK,
-      // 5=IN_TRANSMISSION). Logged only after the loop: before
-      // IN_TRANSMISSION each identifier bit is decoded here by polling, and a
-      // 5 ms UART line inside the loop would drop bits.
-      uint8_t statesSeen = 0;
-      while ((unsigned long)(millis() - handshakeWaitStartMs) < 250UL) {
-        uint8_t state = cartInterface.ReceiveHandler();
-        statesSeen |= (uint8_t)(1 << state);
-        if (state == IN_TRANSMISSION) break;
-      }
-      LOGIV(SYS, "hs seen=%x after %u ms", statesSeen, (uint16_t)(millis() - handshakeWaitStartMs));
-    }
-
-    LOGI(PRG, "Launched - C64 running game");
-    LOG_LOAD_DONE();
-
-    } else {
-      LOGE(SYS, "FILENOTFOUND!");
-    }
-}
-
-void CartApi::LoadAndLaunchFile(const char* selectedFileName, bool expectPluginSession) {
-  if (workingFile && workingFile.isOpen()) workingFile.close();
-  workingFile = sd.open(selectedFileName, FILE_READ);
-  LoadAndLaunchOpenedFile(selectedFileName, expectPluginSession, DetectEntryTypeFromName(selectedFileName));
+  LOGI(PRG, "Launched - C64 running game");
+  LOG_LOAD_DONE();
 }
 
 void CartApi::ResetNoCartridge() {

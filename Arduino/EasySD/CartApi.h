@@ -138,16 +138,11 @@ class CartApi {
   bool SendMenuImage(uint8_t bootError);
 
  public:
-  void SendHeader(unsigned char startLow, unsigned char startHigh,
-                  unsigned char transferPages, long dataLength,
-                  unsigned char type, unsigned char transferMode);
   void Init();
   void HandleApi();
-  void SendLoaderStub();
   void TransferMenu();
   void TransferBootError(uint8_t errorCode);
   void ResetNoCartridge();
-  void LoadAndLaunchFile(const char* path, bool expectPluginSession);
   void LoadAndLaunchOpenedFile(const char* displayName, bool expectPluginSession, uint8_t entryType);
 };
 
