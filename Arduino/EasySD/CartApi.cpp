@@ -231,7 +231,7 @@ void CartApi::HandleReadFile() {
       }
 
       for (int i = 0; i < readCount; i++) {
-        cartInterface.TransmitByteFastStd(fileBuffer[i]);
+        cartInterface.TransmitByteFast(fileBuffer[i]);
       }
       actualLength += readCount;
       delayMicroseconds(100);
@@ -1684,19 +1684,19 @@ void CartApi::HandleApi() {
 void CartApi::SendLoaderStub() {
   #ifdef __AVR__
   for (int i = 0;i<stub_len;i++) {
-    cartInterface.TransmitByteFastStd(pgm_read_byte(stubData + i));
+    cartInterface.TransmitByteFast(pgm_read_byte(stubData + i));
   }
   #endif
 
   #ifdef ESP8266
   for (int i = 0;i<stub_len;i++) {
-    cartInterface.TransmitByteFastStd(*(stubData + i));
+    cartInterface.TransmitByteFast(*(stubData + i));
   }
   #endif
 
 
   for (int i = stub_len;i<256;i++) {
-    cartInterface.TransmitByteFastStd(0x20); //Send space character
+    cartInterface.TransmitByteFast(0x20); //Send space character
   }
 
   cartInterface.ResetIndex();

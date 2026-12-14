@@ -34,17 +34,6 @@ void settleBusChange() {
   delayMicroseconds(1);
 }
 
-// Release the EPROM page-select lines (D4-D7 = A12-A15, A0-A3 = A8-A11).
-// These are not C64 data lines; see the pin map in CartInterface.h.
-// Clear the output latches before switching to INPUT, so the AVR does not leave
-// weak pull-ups driving the EPROM address inputs while "released".
-void releasePageSelectPins() {
-  PORTD &= 0x0F;  // D4-D7 latch low, keep D0-D3 untouched
-  PORTC &= 0xF0;  // A0-A3 latch low, keep A4-A7 untouched
-  DDRD &= ~0xF0;  // D4-D7 back to input
-  DDRC &= ~0x0F;  // A0-A3 back to input
-}
-
 }
 
 // C64 -> AVR bit timing. The C64 encodes each bit as the gap between two /IO2
@@ -394,14 +383,6 @@ void CartInterface::TransmitByteSlow(unsigned char val) {
   delayMicroseconds(75);  //Wait for interrupt to finish it's job 
 }
 
-void CartInterface::TransmitByteBlockEnd(unsigned char val) {
-  SetPage(val);
-  NmiLow();
-  delayMicroseconds(6);    //Wait for interrupt to trigger
-  NmiHigh(); 
-  delayMicroseconds(100);  //Wait for interrupt to finish it's job
-}
-
 void CartInterface::ResetIndex() {
   transferIndex = 0;
 }
@@ -412,29 +393,6 @@ void CartInterface::EnableCartridge() {
   DDRC |= 0x0F;          // A0-A3: OUTPUT (drive data bus)
   PORTD &= ~_BV (PD2);   // EXROM LOW — cartridge visible to C64
 }
-
-void CartInterface::EnableExromOnly() {
-  // EXROM LOW — cartridge ROML chip (AT28C64B / M27C64A) becomes visible to
-  // C64 at $8000-$9FFF (ROML active).
-  // Data bus pins intentionally left as INPUT (tristate) so the cartridge ROML
-  // chip can drive the data bus undisturbed. Required for the CBM80 check at
-  // $8004-$8008: if data pins were OUTPUT(0x00) here, ATmega's 40mA sink would
-  // override the chip's 4mA source and CBM80 detection would fail even with
-  // the chip installed.
-  settleBusChange();
-  releasePageSelectPins();
-  PORTD &= ~_BV (PD2);
-}
-
-void CartInterface::EnableDataBus() {
-  // Switch data bus pins to OUTPUT — call after delay(300) CBM80 window,
-  // immediately before NMI data transfers begin (SendHeader / TransmitByte*).
-  settleBusChange();
-  DDRD |= 0xF0;   // D4-D7: OUTPUT
-  DDRC |= 0x0F;   // A0-A3: OUTPUT
-}
-
-
 
 void CartInterface::DisableCartridge() {
   settleBusChange();
@@ -506,27 +464,9 @@ void CartInterface::TransmitByteFast(unsigned char val)
 }
 
 
-void CartInterface::TransmitByteFastStd(unsigned char val)
-{
-   SetPage(val);
-   if (transferIndex==255) {
-      NmiLow();
-      delayMicroseconds(10); // FIX: Increased from 7µs (hardware detection minimum)
-      NmiHigh();
-      delayMicroseconds(80); // Wait for interrupt to finish its job
-      transferIndex = 0;
-   } else {
-      NmiLow();
-      delayMicroseconds(10); // FIX: Increased from 7µs
-      NmiHigh();
-      delayMicroseconds(50); // FIX: Increased from 40µs (safer handler execution time)
-      transferIndex++;
-   }
-}
-
 // MK3 audio path: 35µs inter-byte delay → ~22133 Hz fill rate.
 // Must exceed C64 CIA1 rate (21894 Hz) so the ISR never laps the NMI fill.
-// Block-end delay kept at 80µs (same as FastStd) for safe page-boundary handling.
+// Block-end delay kept at 80µs (same as TransmitByteFast) for safe page-boundary handling.
 void CartInterface::TransmitByteFastMK3(unsigned char val)
 {
    SetPage(val);
@@ -544,26 +484,3 @@ void CartInterface::TransmitByteFastMK3(unsigned char val)
       transferIndex++;
    }
 }
-
-void CartInterface::StreamByte(unsigned char value)
-{
-    SetPage(value);
-
-    NmiLow();
-    delayMicroseconds(10); // FIX: Increased from 5µs (was too short!)
-    NmiHigh();
-
-    // Note: No delay after NmiHigh() - streaming relies on external sync
-}
-
-void CartInterface::InitTransfer()  {
-  /* Cart software waits for data while page is negative */
-  SetPage(0x80);    
-  /* Enable cartridge so on restart rom code is executed */    
-  EnableCartridge();
-  /* Reset C64 */        
-  ResetC64();   
-}
-
-
-

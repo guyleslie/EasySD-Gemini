@@ -77,11 +77,8 @@ class CartInterface {
   void SetPage(unsigned char value);   
   void ResetC64();
   void TransmitByteSlow(unsigned char val);
-  void TransmitByteBlockEnd(unsigned char val) ;
   void ResetIndex();
   void EnableCartridge();
-  void EnableExromOnly();   // EXROM LOW only — data bus stays tristate (use before ResetC64)
-  void EnableDataBus();     // data bus OUTPUT — call after delay(300), before NMI transfers
   void DisableCartridge();
   void EnterBasicSafeMode();
   void ReleaseToBasic(bool pulseReset);
@@ -91,10 +88,7 @@ class CartInterface {
   void NmiLow();
   void NmiHigh();  
   void TransmitByteFast(unsigned char val);
-  void TransmitByteFastStd(unsigned char val);
   void TransmitByteFastMK3(unsigned char val);  // 35µs delay: 22133 Hz > C64 21894 Hz
-  void StreamByte(unsigned char value);
-  void InitTransfer();
   void ResetReceive();
   void ResetReceiveNoStateChange();
   void StartListening();
