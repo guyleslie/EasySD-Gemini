@@ -282,8 +282,15 @@ NOPREV
 ;   Modifies: A, X, Y, ZP_IRQ_API_DATA_LO/HI, ZP_IRQ_API_DATA_LENGTH
 ; Note: PLUGIN_HEADER is used as the receive buffer to avoid
 ;   overwriting screen RAM that would occur if receiving to PATHBUFFER.
+; The display is off while the page comes in and as it was afterwards:
+;   a badline holds the NMI handler up to 43 cycles, past the AVR's next
+;   byte, which then lands in this byte's place.
 ; ------------------------------------------------------------
 PROT_GetCurrentPath
+	LDA VIC_CONTROL_1
+	AND #VIC_DEN
+	PHA				; display state to restore
+	JSR PROT_DisableDisplay		; badlines stop from the next frame
 	; Receive 256 bytes into PLUGIN_HEADER (safe scratch, not screen RAM)
 	LDA #<PLUGIN_HEADER
 	STA ZP_IRQ_API_DATA_LO
@@ -308,10 +315,14 @@ _gcp_copy
 	CPY #64
 	BNE _gcp_copy
 	CLC
-	RTS
+	BCC _gcp_done
 _gcp_error
 	SEC
-	RTS
+_gcp_done
+	PLA				; keeps the carry
+	BEQ +
+	JSR PROT_EnableDisplay
++	RTS
 
 ; ------------------------------------------------------------
 ; SHOW_MEMORY_STATUS
@@ -876,13 +887,14 @@ DIRREAD
 ;	STA BORDER
 
 ;	DELAYFRAMES 10
-	JSR PROT_EnableDisplay
-
+	; Drawn with the display still off: the header reads the path, which
+	; must not come in with badlines (PROT_GetCurrentPath).
 	JSR PRINTDIRHEADER	; 1. directory header row
 	JSR PRINTPAGE		; 2. filenames + decorations
 	LDX #$00		;Puts the selector
 	JSR SETCURRENTROWHEAD	;to the first entry in the
 	JSR SETARROW		;list
+	JSR PROT_EnableDisplay
 	CLC
 	RTS
 

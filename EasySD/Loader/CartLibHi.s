@@ -306,8 +306,15 @@ PROT_LongSeekFile
 ;  uint32_t fileSize;
 ; -------------------------------------------------------------
 ; The most interesting and useful thing here is the fileSize of course.
+; The display is off while the page comes in and as it was afterwards: a
+; badline holds the NMI handler up to 43 cycles, past the AVR's next byte,
+; which then lands in this byte's place. A and the carry are kept.
 
 PROT_GetInfoForFile
+	LDA VIC_CONTROL_1
+	AND #VIC_DEN
+	STA GIF_DISPLAY			; display state to restore
+	JSR PROT_DisableDisplay		; badlines stop from the next frame
 	LDA #COMMAND_GET_INFO_FOR_FILE
 	JSR PROT_Send
 	JSR PROT_WaitProcessing		
@@ -316,9 +323,17 @@ PROT_GetInfoForFile
 	LDA #$01
 	STA ZP_IRQ_API_DATA_LENGTH
 	LDY #$00
-	JMP PROT_ReceiveFragmentNoCallback	
+	JSR PROT_ReceiveFragmentNoCallback	
 +	
+	PHP
+	PHA
+	LDA GIF_DISPLAY
+	BEQ +
+	JSR PROT_EnableDisplay
++	PLA
+	PLP
 	RTS
+GIF_DISPLAY	.byte 0
 	
 	
 	
