@@ -532,7 +532,8 @@ def bin2ardh(input_file: Path, output_file: Path, size_decl: str, var_decl: str)
     """Python implementation of Bin2ArdH.cs"""
     print(f"[BIN2ARDH] {input_file.name} -> {output_file.name}")
     data = input_file.read_bytes()
-    header = f"int {size_decl} = {len(data)};\r\nstatic const unsigned char PROGMEM {var_decl}[{len(data)}]="
+    # A const length is a compile-time constant: no SRAM copy of an int.
+    header = f"static const uint16_t {size_decl} = {len(data)};\r\nstatic const unsigned char PROGMEM {var_decl}[{len(data)}]="
 
     with output_file.open("w", encoding="ascii") as f:
         f.write(header)
