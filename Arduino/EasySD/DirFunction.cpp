@@ -190,6 +190,15 @@ bool DirFunction::GoBack() {
   return true;
 }
 
+// Reopen: walk to currentPath again from the root, through the same static
+// scratch (NavigateToPath writes into its argument). A directory that can no
+// longer be entered leaves the root.
+bool DirFunction::Reopen() {
+  strncpy(s_goBackBuf, currentPath, sizeof(s_goBackBuf) - 1);
+  s_goBackBuf[sizeof(s_goBackBuf) - 1] = '\0';
+  return NavigateToPath(s_goBackBuf);
+}
+
 bool DirFunction::ChangeDirectory(char * directory) {
   if (!directory || directory[0] == '\0') {
     return false;

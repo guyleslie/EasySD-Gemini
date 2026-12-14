@@ -119,8 +119,10 @@ static uint8_t WriteUint16(uint8_t* dst, uint16_t value) {
 // and an end address that matches the file size, which catches a copy cut
 // short. Returns 0 with outFile at offset 0, else a BOOT_ERR_* code.
 static uint8_t OpenMenuFromSdRoot(File &outFile) {
-  static const char kName0[] PROGMEM = "easysd.prg";
-  static const char kName1[] PROGMEM = "EASYSD.PRG";
+  // A leading slash opens from the root, whatever the CWD: the menu's
+  // directory is current again by now (TransferMenu).
+  static const char kName0[] PROGMEM = "/easysd.prg";
+  static const char kName1[] PROGMEM = "/EASYSD.PRG";
   static const char * const kNames[] PROGMEM = { kName0, kName1 };
   char buf[12];
 
@@ -319,6 +321,7 @@ void CartApi::HandleOpenFile() {
       bool navOk = dirFunc.NavigateToPath(fileName);
       *lastSlash = '/';
       if (!navOk) {
+        dirFunc.NavigateToPath(savedPath);  // the failure left the root
         HandleResponse(DIR_NOT_FOUND, 1);
         return;
       }
@@ -1134,8 +1137,8 @@ void CartApi::HandleInvokeWithName() {
   Arguments[2 + fileNameLength] = '\0';
   LOGIV(SYS, "invoke %s", fileName);
 
-  // Capture the user's CWD for error rollback and plugin/media launch. Standard
-  // PRG launch intentionally does not restore menu directory state after reset.
+  // The menu's directory. A plugin is opened from its own directory, then the
+  // CWD goes back here, launch or refusal, so the next menu opens here again.
   strncpy(savedPath, dirFunc.currentPath, 63);
   savedPath[63] = '\0';
 
@@ -1144,8 +1147,7 @@ void CartApi::HandleInvokeWithName() {
 
   // For absolute paths (e.g. "/PLUGINS/PRGPLUGIN.PRG"), the target file is NOT
   // in the current CWD — navigate to the parent directory so SdFat 2.x can open
-  // the basename reliably (absolute LFN paths are flaky in SdFat 2.x). A
-  // launch leaves the CWD there; a refusal goes back to savedPath.
+  // the basename reliably (absolute LFN paths are flaky in SdFat 2.x).
   const char* openName = fileName;
   if (fileName[0] == '/') {
     const char* lastSlash = strrchr(fileName, '/');
@@ -1207,6 +1209,8 @@ void CartApi::HandleInvokeWithName() {
     HandleResponse(expectPluginSession ? PLUGIN_DAMAGED : refusal, 0);
     return;
   }
+
+  if (strcmp(savedPath, dirFunc.currentPath) != 0) dirFunc.NavigateToPath(savedPath);
 
   // Close the directory iterator copy before streaming so a large menu
   // directory is not held open during the launch burst.
@@ -1713,8 +1717,6 @@ void CartApi::HandleApi() {
 void CartApi::TransferMenu() {
   LOG_LOAD_MENU();
   LOG_TRACE(TRACE_MENU_START);
-  // ReInit() below drops the current directory: record which one was lost.
-  LOGIV(SYS, "menu from %s ram=%u", dirFunc.currentPath, FreeAvrSram());
 
   cartInterface.EndListening();
 
@@ -1722,7 +1724,11 @@ void CartApi::TransferMenu() {
     workingFile.close();
   }
   InvalidatePageEntryCache();
-  dirFunc.ReInit();
+  // The menu opens where it was left, in the directory of the last launch.
+  // Reopen() walks there from the root, so a directory that is gone opens the
+  // root, as does a card that recoverSD() has initialized again.
+  dirFunc.Reopen();
+  LOGIV(SYS, "menu in %s ram=%u", dirFunc.currentPath, FreeAvrSram());
 
   uint8_t error = OpenMenuFromSdRoot(workingFile);
   if (!error) {

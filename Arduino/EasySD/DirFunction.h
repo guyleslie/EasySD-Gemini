@@ -27,6 +27,9 @@ class DirFunction {
     unsigned int currentIndex;
 
     void ReInit(void);
+    // Enter currentPath again from the root: proves it still exists and
+    // recounts it. Falls back to the root.
+    bool Reopen(void);
     void ToRoot();
     bool GoBack();
     void Rewind();
