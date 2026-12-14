@@ -1349,7 +1349,7 @@ Examples:
 
     # Options
     p.add_argument("--scenario", choices=["normal", "late-card", "missing-menu", "last-row",
-                                          "paging", "long-names", "prg-types", "crt-sel", "crt-reset",
+                                          "paging", "long-names", "prg-types", "return-dir", "crt-sel", "crt-reset",
                                           "menu-reset", "menu-sel", "card-swap", "launch-errors",
                                           "no-card", "not-fat", "bad-menu", "read-error",
                                           "wav", "wav-digimax", "cvd", "all"],

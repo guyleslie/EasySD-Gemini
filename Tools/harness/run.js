@@ -133,6 +133,10 @@ function wav(samples) {
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
 const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD' };
 const WAV_SAMPLES = 3000, CVD_BLOCKS = 20, CVD_BLOCK = 400;
+// return-dir: a Koala picture with its $6000 load address, and the directory
+// two long names deep that every launch there must come back to.
+const PICTURE = Buffer.concat([Buffer.from([0, 0x60]), noise(10001, 5)]);
+const RETURN_DIR = '/Media Files/Second Level';
 
 // Start-up failures: the firmware sends the embedded error screen
 // (BootError.s) on SEL. code = BOOT_ERR_* in CartApi.h.
@@ -216,13 +220,26 @@ function simulate(scenario) {
   const media = MEDIA[scenario];
   const sound = noise(WAV_SAMPLES, 1);
   const video = noise(CVD_BLOCKS * CVD_BLOCK, 2);
+  const plugins = names => ({ name: 'PLUGINS', files: names.map(name =>
+    ({ name, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
   if (media) {
     // Directories list first, so the media sit on rows 1 and 2.
-    const plugin = name => readFileSync(join(build, 'plugins', name.toLowerCase()));
     files = [
-      { name: 'PLUGINS', files: ['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG'].map(name => ({ name, bytes: plugin(name) })) },
+      plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG']),
       { name: 'SOUND.WAV', bytes: wav(sound) },
       { name: 'VIDEO.CVD', bytes: video },
+    ];
+  }
+  const inner = [
+    { name: 'PICTURE.KOA', bytes: PICTURE },
+    { name: 'SOUND.WAV', bytes: wav(sound) },
+    { name: 'TEST01.PRG', bytes: probe(1) },
+    { name: 'VIDEO.CVD', bytes: video },
+  ];
+  if (scenario === 'return-dir') {
+    files = [
+      { name: 'Media Files', files: [{ name: 'Second Level', files: inner }] },
+      plugins(['CVDPLUGIN.PRG', 'KOAPLUGIN.PRG', 'WAVPLUGIN.PRG']),
     ];
   }
   if (scenario === 'long-names') {
@@ -642,6 +659,82 @@ function simulate(scenario) {
       });
       return board.nmi;
     }
+    if (scenario === 'return-dir') {
+      // The names on the menu page in RAM, the path the menu got with them.
+      const listed = () => Array.from({ length: ram[sym.DIRLOAD] }, (_, i) =>
+        ram.toString('latin1', sym.DIRLOAD + 2 + i * 32, sym.DIRLOAD + 33 + i * 32).split('\0')[0]);
+      function checkDir(path, names) {
+        assert.equal(ram.toString('latin1', sym.PATHBUFFER, sym.PATHBUFFER + 64).split('\0')[0], path);
+        assert.deepEqual(listed().sort(), (path === '/' ? names : ['..', ...names]).sort());
+      }
+      function select(name) {
+        const row = listed().indexOf(name);
+        assert.ok(row >= 0, name + ' not listed');
+        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+      }
+      function launch(name, started, ms = 8000) {
+        select(name);
+        const resets = board.resets;
+        key(13);
+        assert.ok(board.run(ms, () => board.resets > resets && started()), name + ' launch timeout');
+      }
+      const names = inner.map(file => file.name);
+      // A short SEL; wait for the menu it resets into, not the one now up.
+      function sel(via, ms) {
+        const resets = board.resets;
+        board.press(100);
+        assert.ok(board.run(ms, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+      }
+      function selBack(via, ms = 4000) {
+        sel(via, ms);
+        checkDir(RETURN_DIR, names);
+        pass(via + ': menu back in ' + RETURN_DIR);
+      }
+      // Two levels down by long names, which the firmware walks again from
+      // the root on every return.
+      select('Media Files');
+      keyWait(13, 3000);
+      checkDir('/Media Files', ['Second Level']);
+      select('Second Level');
+      keyWait(13, 3000);
+      checkDir(RETURN_DIR, names);
+      pass('Menu in ' + RETURN_DIR);
+      launch('TEST01.PRG', () => at(0x2005));
+      assert.equal(ram[0xc100], 1);
+      selBack('SEL after TEST01.PRG');
+      const ks = symbols('koaplugin.txt');
+      launch('PICTURE.KOA', () => at(ks.MAIN + 6));
+      assert.ok(ram.subarray(0x2000, 0x3f40).equals(PICTURE.subarray(2, 8002)), 'Koala bitmap mismatch');
+      assert.ok(ram.subarray(0x400, 0x7e8).equals(PICTURE.subarray(8002, 9002)), 'Koala screen mismatch');
+      selBack('SEL after PICTURE.KOA');
+      // The plugins get the media path from the menu and open it themselves.
+      const ws = symbols('wavplugin.txt');
+      launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
+      assert.equal(ram.toString('latin1', ws.MEDIAPATH_BUF, ws.MEDIAPATH_BUF + 64).split('\0')[0],
+        RETURN_DIR + '/SOUND.WAV');
+      key(13);
+      assert.ok(board.run(2000, () => at(ws.PlayRoutine)), 'Playback IRQ never ran');
+      const first = board.c64.sid.length;
+      board.run(600 * 90 / 985.248);
+      const out = board.c64.sid.slice(first).filter(w => w[1] === 0x18).slice(0, 500);
+      assert.equal(out.length, 500, 'Playback stopped after ' + out.length + ' samples');
+      out.forEach(([, , value], i) => assert.equal(value, sound[i] >> 4, 'Sample ' + i));
+      selBack('SEL during SOUND.WAV playback');
+      const cs = symbols('cvdplugin.txt');
+      launch('VIDEO.CVD', () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT), 15000);
+      assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open its media');
+      selBack('SEL after VIDEO.CVD');
+      board.press(1200);
+      board.run(3000);
+      checkBasic();
+      selBack('Long SEL to BASIC, then SEL', 6000);
+      // A card swapped meanwhile is initialized again and opens at the root.
+      card.swap(goodDisk());
+      sel('the card swap', 6000);
+      checkDir('/', ['Media Files', 'PLUGINS']);
+      pass('SEL after a card swap: menu at the root');
+      return board.nmi;
+    }
     const lastRow = scenario === 'last-row';
     const pages = scenario === 'paging' ? [1, 2, 3, 4, 3, 2, 1, 0] : [1, 0];
     for (const index of pages) {
@@ -686,7 +779,7 @@ function simulate(scenario) {
 }
 
 try {
-  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'crt-sel', 'crt-reset',
+  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'return-dir', 'crt-sel', 'crt-reset',
     'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');
