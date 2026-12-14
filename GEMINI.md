@@ -110,6 +110,7 @@ Current firmware behavior from source:
 - Cold boot is IRQHack64-style: `IOSetup()` drives `/RESET` HIGH from the start (no AVR-held reset). The C64 cold-boots to BASIC on its own ~50 ms RC reset; AVR runs `delay(300)` + SD init + `cartApi.Init()` in parallel. By the time the user can press SEL, runtime is ready.
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
 - `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
+- A short SEL opens the menu in the directory of the last launch: `TransferMenu()` calls `dirFunc.Reopen()`, which walks there again from the root, and falls back to the root if it can no longer be entered. A card that `recoverSD()` initialized again starts at the root.
 - After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
 
 ### PRG File Loading (ROML loader + RAM launcher)

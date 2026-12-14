@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-14. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27812 / 32768 B (84%, 4956 B free) | 1555 / 2048 B (493 B free) |
-| debug | 31184 / 32768 B (95%, 1584 B free) | 1559 / 2048 B (489 B free) |
+| release | 27876 / 32768 B (85%, 4892 B free) | 1555 / 2048 B (493 B free) |
+| debug | 31254 / 32768 B (95%, 1514 B free) | 1559 / 2048 B (489 B free) |
 
 The debug image is above the Nano's 30720 B board limit and only runs when
 flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
@@ -209,15 +209,28 @@ that never begins after SEL.
 
 ---
 
-## 4. Plugin return keeps the directory
+## 4. Menu return keeps the directory — DONE in PC tests, verify on hardware
 
-WavPlayer and CvdPlayer return through a short SEL (or, when their media file
-does not open, `COMMAND_EXIT_TO_MENU`) into `TransferMenu()`, which calls
-`dirFunc.ReInit()` and drops the current directory: the menu comes back at the
-root. KoalaDisplayer returns through an Arduino-driven re-invoke with
-`RestorePathIfProvided()` (`CartApi.cpp`) and keeps it. Unifying the two on
-the Koala-style return is a usability fix, no longer the cause of the
-`READY.` fall-through (section 2b).
+Before, every short SEL reloaded the menu at the root: `TransferMenu()` called
+`dirFunc.ReInit()`. KoalaDisplayer did not keep the directory either, as this
+plan used to say, and WavPlayer and CvdPlayer were launched with the CWD left
+in `/PLUGINS`.
+
+- A short SEL opens the menu in the directory of the last launch.
+  `DirFunction::Reopen()` walks there again from the root, so a directory that
+  is gone opens the root, as does a card that `recoverSD()` initialized again.
+  A long SEL to BASIC and a short one back keep it too.
+- Invoke by name opens the plugin from `/PLUGINS`, then returns the CWD to the
+  menu's directory before the launch.
+- `OpenMenuFromSdRoot()` opens `/EASYSD.PRG` with a leading slash, which SdFat
+  starts at the root whatever the CWD.
+- The menu comes back on its first page, cursor on the first row. Restoring
+  the page and row would need a protocol change.
+
+Harness: `return-dir` launches a PRG, a KOA, a WAV and a CVD from
+`/Media Files/Second Level` and expects the menu back there after each.
+
+Hardware acceptance: the same four from a subfolder, a short SEL after each.
 
 ---
 
@@ -305,6 +318,23 @@ a `return true` and a 1 us delay — neutered during the IRQHack64-style revert.
 
 Reported symptom: the footer line sometimes renders only half, a quarter, or a
 few characters.
+
+**Found in the PC harness (2026-12-14): late NMI reads with the display on.**
+The harness now checks in every scenario that the ROML NMI handler reads its
+byte off the page lines before the AVR sets the next one. Two receives ran with
+the display on: the menu's current path (`PROT_GetCurrentPath`, called by the
+directory header after `DIRREAD` had turned the screen on, and for the media
+path of every WAV/CVD launch), and CvdPlayer's file info
+(`PROT_GetInfoForFile`, after `SETMULTICOLOR`). A badline held the handler up
+to 64 cycles after its edge, while in these short bursts the AVR's next byte
+comes ~61 cycles after it, so the next byte landed in this one's place. Mostly
+that was a zero followed by another zero and nothing showed; a two-level path
+came out as `/Media Files/Second eevel`. A corrupted media path makes the
+plugin fail to open its file. Both routines now blank the display while the
+page comes in and restore it afterwards; the latest read in any scenario is 21
+cycles after the edge. The footer was already received with the display off,
+and the harness shows no late read there, so the truncation below is still
+unexplained.
 
 **What the footer contains** (`EasySDMenu.s:305`, `HandleGetMemoryStatus()` in `CartApi.cpp`):
 `   MCU SRAM:<n>B C64 STK:<m>B FREE`, where MCU SRAM is the AVR free SRAM

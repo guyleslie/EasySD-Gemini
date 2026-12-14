@@ -17,7 +17,7 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 - Supported file formats: `.PRG`, `.KOA` (Koala graphics), `.WAV` (audio), `.CVD` (CVD video)
 - FAT16 / FAT32, any SD card capacity, long filenames supported
 - C64 boots normally to BASIC
-- Short press MENU/RESET (SEL) button → open menu; long press → return to BASIC
+- Short press MENU/RESET (SEL) button → open menu, in the folder the last program or media file was started from; long press → return to BASIC
 
 ---
 
