@@ -96,6 +96,10 @@ SeekPastWavHeader:
 ; STREAMFILE — seek past header, start IO2 stream, launch IRQ
 ; ============================================================
 STREAMFILE:
+        ; The VIC can keep fetching badlines until the end of the frame
+        ; in which DEN is cleared. Let that frame expire during the seek,
+        ; before the first timer IRQ can be delayed by 43 cycles.
+        JSR PROT_DisableDisplay
         JSR SeekPastWavHeader
 
         ; Start Arduino IO2 double-buffer streaming.
@@ -107,7 +111,6 @@ STREAMFILE:
         JSR PROT_Stream
 
         JSR SETUPMUSICTRANSFER  ; install IRQ handler, start CIA1, CLI
-        JSR PROT_DisableDisplay
 
         ; CPU spins here forever.
         ; Playback runs entirely inside the CIA1 Timer A IRQ handler.

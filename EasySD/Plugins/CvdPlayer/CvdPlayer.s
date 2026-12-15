@@ -40,8 +40,8 @@
 ;   ...
 ;   Block 9 → logical rows 72-79, C64 character rows 18-19
 ; Blocks 0-9 fill bank B0, blocks 10-19 fill bank B1 (double-buffering).
-; One bank displays while the other receives and decodes. No screen tearing
-; because the NMI fires at STARTRASTER=241 (VBlank / vertical blanking period).
+; One bank displays while the other receives and decodes. COPYCOLOR follows
+; the outgoing picture's VIC fetches before switching the bitmap bank.
 ;
 ; MEMORY MAP
 ; ----------
@@ -59,7 +59,7 @@
 ;    block, then disables interrupts for the IO2-synchronised byte loop. Between
 ;    C64 block requests it briefly re-enables interrupts and refills the same
 ;    buffer from SD. Streaming continues until EOF or an IO2 edge timeout.
-; 3. NMI_000 fires at STARTRASTER=241 (VBlank) and performs a fully unrolled
+; 3. The raster IRQ at line 248 releases NMI_000 for a fully unrolled
 ;    400-byte read into $A000-$A18F. Protocol-wise this is still 50 fragments
 ;    of 8 bytes, matching COMMAND_NI_STREAM.
 ; 4. Foreground (FGStuff.s) decompresses the 400-byte block:
@@ -75,7 +75,9 @@
 
 INITIALWAITTIME = 150
 
-STARTRASTER		= 241
+; Start below the last possible PAL badline. 400 x 12 cycles finish
+; before the first badline of the next frame, without a BA stall.
+STARTRASTER		= 248
 
 BITTARGET = $64
 
@@ -190,6 +192,7 @@ ZIBIRT
 	STA FG_GATE	
 	
 	LDA #$01
+	STA $D019           ; discard stale raster match before enabling the raster IRQ
 	STA $D01A	
 	CLI
 
@@ -222,7 +225,7 @@ EXIT
 	;
 	;
 	
-	; At this point raster is near $20 and the foreground task decodes the
+	; At this point raster is near $0E and the foreground task decodes the
 	; last transferred 400-byte block from TRANSFERBUFFER ($A000):
 	; 320 bytes bitmap, 40 bytes screen RAM colors, 40 bytes D800 colors.
 	; Bitmap and screen bytes are copied to the inactive display bank. D800
@@ -376,6 +379,13 @@ ENDOFEXECUTABLE
  * = $4800
 CVD_COLORCOPY_START
 COPYCOLOR
+	; Colour RAM is common to both banks. Starting at PAL line 157 puts
+	; the last pair of rows after the VIC fetch at line 227. The 400
+	; unrolled copies (4800 cycles plus badlines) finish near line 241,
+	; below the picture and before the next IRQ at line 248.
+-	LDA $D012
+	CMP #157
+	BCC -
 .for line = 0,line<9,line=line+1
 	.for src = 0, src<40, src = src + 1
 		LDA COLORBUFFER+line*40 + src
