@@ -1043,6 +1043,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         "compile",
         "--fqbn", ARDUINO_FQBN,
         "--verbose",
+        "--warnings", "all",
         "--build-path", str(build_path),
         "--libraries", str(project_libs_dir),
         "--build-property", f"upload.maximum_size={ARDUINO_FLASH_MAX}",

@@ -6,13 +6,11 @@
 
 volatile ByteQueue readQueue;
 volatile uint8_t bitState = BIT_STARTED;
-volatile int receiveState = IDLE;
+volatile uint8_t receiveState = IDLE;
 
 volatile uint8_t currentByte = 0;
 volatile uint8_t bitMask = 1;
-volatile unsigned long lastInterruptTime = 0;
-volatile unsigned long timeDifference = 0;
-volatile unsigned long interruptTime = 0;
+static unsigned long interruptTime = 0;  // only written and read by INT1
 
 // Stale identifier timeout: if the C64 sends 1-2 identifier bytes then
 // stops (crash, bus glitch), the receive state machine stays in
@@ -49,9 +47,9 @@ void settleBusChange() {
 #define BIT_NEXT_WAIT_US 4000
 
 static void ReceiveInterrupt() {
-    lastInterruptTime = interruptTime;
+    const unsigned long lastInterruptTime = interruptTime;
     interruptTime = micros();
-    timeDifference = interruptTime - lastInterruptTime;
+    const unsigned long timeDifference = interruptTime - lastInterruptTime;
 
     switch(bitState) {
     case BIT_STARTED :
@@ -107,8 +105,8 @@ static void ReceiveInterrupt() {
 //
 // One vector serves both uses of /IO2; IO2_MODE_STREAM in GPIOR0 selects:
 // - Command receive: ReceiveInterrupt() above decodes the bit gaps.
-// - IO2 stream (WavPlayer): the C64 reads CARTRIDGE_BANK_VALUE 6 cycles after
-//   its $DF00 strobe, ~6.1 us or 97 AVR cycles, and the byte has to be on the
+// - IO2 stream (WavPlayer): the C64 reads CARTRIDGE_BANK_VALUE 10 cycles after
+//   its $DF00 strobe in DigiMax mode (15 in SID mode), and the byte has to be on the
 //   page lines by then. The Timer0 ISR behind millis() runs ~98 cycles with
 //   interrupts off, and the attachInterrupt() wrapper took ~60 more before the
 //   page changed, so an edge that came in during Timer0 delivered the previous
@@ -321,14 +319,16 @@ void CartInterface::IOSetup() {
 void CartInterface::ResetReceive() {
   bitState = BIT_STARTED;
   receiveState = IDLE;
-  bitMask = 1;  
+  bitMask = 1;
+  currentByte = 0;
   //Discard any received items that are not consumed.
   readQueue.Reset(); 
 }
 
 void CartInterface::ResetReceiveNoStateChange() {
   bitState = BIT_STARTED;
-  bitMask = 1;  
+  bitMask = 1;
+  currentByte = 0;
   //Discard any received items that are not consumed.
   readQueue.Reset(); 
 }

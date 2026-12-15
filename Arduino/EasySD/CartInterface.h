@@ -64,7 +64,7 @@ class CartInterface {
 
  protected:
   //static ByteQueue readQueue;
-  unsigned int transferIndex;
+  uint8_t transferIndex;
   //unsigned char transferBufferIndex;
   //static const unsigned char bytesPerNMI = 1;   
 
