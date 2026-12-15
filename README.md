@@ -54,7 +54,9 @@ SD:/
     └── SONG.WAV
 ```
 
-FAT16 or FAT32. Maximum full path length: 63 characters.
+FAT16 or FAT32. Directory and media paths fit in 63 bytes including the leading slash. The menu displays the first 31 bytes of each name and selects the full entry by its FAT index.
+
+**Update the Nano firmware and EASYSD.PRG together.** Menu API v2 adds command 35 to retrieve the selected media path. An older menu or firmware produces the version error screen. This update leaves the cartridge EPROM unchanged.
 
 ---
 
@@ -113,11 +115,12 @@ On Windows, deploy keeps `EASYSD.PRG`, `PLUGINS/`, and plugin PRGs hidden after 
 
 ## PC integration tests
 
-The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 card. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
+The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 or FAT32 card. The 30 scenarios cover cold boot, keyboard scanning, directory and media selection, file transfers, playback timing and recovery from missing or damaged SD data. Run `python Tools/build.py harness --scenario timing --trace` to check power-on sequencing, the WAV sample clock and the CVD raster transfers. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
 
 ```bash
 npm ci --prefix Tools/harness --ignore-scripts  # once per checkout
-python Tools/build.py harness                  # rebuild and test
+python Tools/build.py test                     # host tests for sorting and the IO2 queue
+python Tools/build.py harness --scenario all   # rebuild and run the complete release suite
 python Tools/build.py harness --debug --trace --scenario all
 ```
 

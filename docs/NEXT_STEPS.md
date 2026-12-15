@@ -1,6 +1,6 @@
 # Next Steps
 
-Working plan, last updated 2026-12-14. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-15. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
@@ -10,14 +10,36 @@ Working plan, last updated 2026-12-14. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27876 / 32768 B (85%, 4892 B free) | 1555 / 2048 B (493 B free) |
-| debug | 31254 / 32768 B (95%, 1514 B free) | 1559 / 2048 B (489 B free) |
+| release | 27482 / 32768 B (83%, 5286 B free) | 1465 / 2048 B (583 B free) |
+| debug | 30596 / 32768 B (93%, 2172 B free) | 1469 / 2048 B (579 B free) |
 
-The debug image is above the Nano's 30720 B board limit and only runs when
-flashed over ISP (`arduino-upload-isp`, see `ARDUINO_FLASH_MAX` in `build.py`).
+Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
+launcher is embedded in the Nano image. The EPROM code has not changed.
 
-`python Tools/build.py release` is green. SD bundle: `EASYSD.PRG` 11 KB plus
-PRG/KOA/WAV/CVD plugins.
+### PC verification of API v2
+
+The [PC harness](../Tools/harness/README.md) runs 30 scenarios on both firmware
+profiles. The minimum observed gap between the AVR stack and static data
+was 165 B in release and 160 B in debug. The latest
+ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
+least 22 cycles idle between handlers and the following edge. Dropping NMI
+300 deliberately failed at edge 301 with 300 handler reads.
+
+The independent AVR instruction test covers pending interrupts across the
+compiler's SPH / SREG / SPL sequence. The C64 test checks ROM banking, IO2
+read suppression with RDY low and the shared CIA2/cartridge NMI line.
+
+### API v2 checks for the next board run
+
+- Deploy matching Nano and SD builds. Keep the Windows hidden attributes on
+  PLUGINS and its PRGs. Open WAV and CVD files from a nested directory.
+- Check empty-root navigation, two identical 31-byte previews, the parent row,
+  and a 63-byte media path. A 64-byte path must leave an error in the menu.
+- Check a machine-code PRG at $8000 and the usual BASIC and cartridge cases.
+- The [PC harness](../Tools/harness/README.md) now exercises fragmented FAT32,
+  SD token timeouts, an interrupted command and a PRG sector error. A failed
+  menu or launch transfer stops in the loader and resets to the error screen.
+  Verify recovery with SEL on the board if the error is encountered.
 
 Real hardware: cold boot, menu, directory navigation, PRG loading (again on
 the INT1 firmware, 2026-12-14) and KoalaDisplayer work. WavPlayer and CvdPlayer did not; the PC harness found
@@ -32,8 +54,7 @@ Owner: hardware side. Everything below depends on the log being trustworthy.
 
 Commit `1ffc393` replaced HardwareSerial with a polled TX-only UART; step 2
 (below) then put the values into the lines. Neither has run on a real C64 yet.
-This is also the first real-hardware run of an image above 30720 B, the top
-2 KB that used to be reserved for Optiboot.
+This build fits below the space formerly reserved for Optiboot.
 
 ```bash
 deploy-serial-debug.bat
@@ -45,7 +66,7 @@ Pass criteria:
 - `0 [INFO][SYS] EasySD DEBUG boot rst=1` appears at power-up. `rst` is the
   AVR reset cause; 1 is power-on, and 4 (brown-out) is worth noting on the
   uEliteBoard64.
-- A SEL press produces `menu from / ram=...`, `image ... B read=1` and
+- A SEL press produces `menu in / ram=...`, `image ... B` and
   `menu listening`, then readable `[INFO][DIR] RD pg=...` lines while paging.
 - No garbled characters (garbling would mean the UBRR divisor is wrong).
 
@@ -70,8 +91,7 @@ never showed the name.
   registers, one formatter shared with `LOGI`/`LOGE`. All 23 sites converted;
   the RAW macro family is gone.
 - **2.2 Plugin return path.** `exit->menu file=<plugin file still open>`,
-  `menu from <path dropped by ReInit> ram=<free SRAM>`, `image <bytes> B
-  read=<ok>`, `menu listening`; also `invoke <name>` / `invoke pg= row=`,
+  `menu in <path> ram=<free SRAM>`, `image <bytes> B`, `menu listening`; also `invoke <name>` / `invoke pg= row=`,
   `launch <name> <bytes> B`, and `hs seen=<states> after <n> ms` for the
   plugin handshake. The old per-state `hsst=` print ran inside the loop that
   decodes the identifier bits by polling; enabled, it would have dropped bits,
@@ -138,14 +158,26 @@ another ~60. Two changes, each needed:
 - **Hand-written INT1 vector** (`CartInterface.cpp`). The next byte waits as
   PIND/PINC toggle masks in GPIOR1/GPIOR2; the page changes 7-9 cycles into
   the vector. One vector serves both uses of `/IO2`, GPIOR0 bit 0 selects.
-  Worst case in the harness: page set 6.7 us after the strobe, down from 9.4.
+  The harness timestamps both writes even when the value repeats.
 - **WavPlayer reads later.** The register save and the CIA acknowledge moved
   between the strobe and the ROML read: 15 cycles in SID mode, 10 in DigiMax
   mode, with no cycles added to the handler.
 
-The harness now requires every sample exact and prints the worst page delay.
-It runs the AVR interrupt response in 2 cycles instead of 4, so the hardware
-delay is a few cycles longer; DigiMax keeps ~3 us of its 10 us.
+Run `python Tools/build.py harness --scenario timing --trace` for the
+power-on, SID, DigiMax and CVD tests. The model includes four AVR cycles
+for interrupt entry, D3 input synchronization and the older CIA's delayed
+IRQ. It checks every ROML byte and DAC write from the first sample through
+500 bytes of padding. The minimum margin is measured at the start of the
+ROML cycle with a further 250 ns reserved by default. This is a PC estimate.
+
+The timer now starts after display DMA has stopped. With the previous order
+the first DigiMax intervals ranged from 48 to 133 cycles in a test run.
+CvdPlayer acknowledges stale raster matches before enabling the IRQ and
+starts transfers at line 248, clear of the last badline. Each block needs
+400 requests at 12 cycles apiece. Once per ten blocks, colour copying starts
+at line 157 to stay behind the outgoing VIC fetches. Both VIC bank changes
+were at line 240 in the PAL test. The test compares the bitmap, screen and
+colour RAM at each change. Confirm the analogue output on a physical C64.
 
 The new timing also showed an old response race, independent of the stream:
 the AVR puts a page on the lines in two halves (PORTD, then PORTC, 0.3 us
@@ -170,7 +202,7 @@ $0700 into its SYS line, 61 KB of machine code from $1000 to $FF7F under every
 ROM with a zero-padded last page, and an Ultimax CRT at $F000.
 
 Measured there: the loader's NMI handler takes at most 54 cycles (page end),
-and every byte leaves at least 23 cycles idle before the next NMI. A faster
+and every byte leaves at least 22 cycles idle before the next NMI. A faster
 pace would cut that to a few cycles, and the harness cannot vouch for the
 electrical side, so the transfer timing stays.
 
@@ -235,6 +267,14 @@ Hardware acceptance: the same four from a subfolder, a short SEL after each.
 ---
 
 ## 5. Open hypothesis: /EXROM floats during the AVR startup window
+
+`python Tools/build.py harness --scenario cold-boot --trace` now tests the
+two startup orders. With a 50 ms C64 reset, the simulated KERNAL checks
+$8008 at 50.031 ms and the release Nano drives D2 at 66.613 ms. Holding
+the floating input logically low reproduces entry at $8009 before the AVR
+starts. A high level, or an 80 ms C64 reset, reaches READY. with a blinking
+cursor. These are digital test inputs. The actual level on an unmodified
+board during that interval remains unknown.
 
 Status: unverified, cheap to falsify. This is the first idea about the
 machine-specific cold-boot symptom that lives *outside* the firmware, which is
@@ -432,26 +472,10 @@ now a fairer place to observe the symptom.
   Worth extending next: `DirFunction` path handling (the `GoBack` / `ChangeDirectory`
   rollback rules) and the `LFN -> SFN` fallback, both of which are also pure logic
   wrapped around SdFat calls.
-- **B8 — The firmware compiles with every warning suppressed.** `platform.txt`
-  sets `compiler.warning_flags=-w` and the build does not override it. A one-off
-  compile with `--warnings all` (nothing in the repo changed) reports, in our own
-  sources only:
-  - ~10 `passing 'volatile ByteQueue' as 'this' argument discards qualifiers`
-    in `CartInterface.cpp`. The receive queue is written from the IO2 ISR and
-    read from the main loop, and the `volatile` is deliberate; the calls compile
-    only because the AVR core builds with `-fpermissive`. Fixing it properly
-    means volatile-qualified `ByteQueue` methods, which is a real change to a
-    timing-critical path — not a cleanup.
-  - Several `-Wwrite-strings` / `const char*` to `char*` conversions
-    (`HandleKoalaInvoke(char* mediaPath, ...)` and friends): const-correctness,
-    mechanical but touches signatures.
-  - `unused parameter 'selectedFileName'` in `LoadAndLaunchOpenedFile` is a
-    false positive: it is consumed by `LOG_LOAD_LAUNCH`, which compiles to
-    `((void)0)` while the LOAD category is off. If warnings are ever turned on,
-    the no-op logging macros should swallow their arguments with
-    `(void)sizeof(...)` so that genuinely unused parameters stay visible.
-  Enabling `-Wall` in the build only makes sense once these are dealt with,
-  otherwise the noise hides the next real warning.
+- **B8 — Firmware warnings enabled.** The build uses `--warnings all`.
+  ByteQueue methods support the volatile ISR queue, and its host test checks
+  wraparound and capacity. The installed AVR core 1.8.6 has four unrelated
+  unused-parameter warnings in `new.cpp`.
 - **B9 — `COMMAND_CREATE_DIR` has a handler nobody calls.** The Arduino
   implements `HandleCreateDirectory()` and dispatches command 13, but no C64
   source ever sends it — the menu has no "create directory" function. That is

@@ -119,24 +119,32 @@ Every `.PRG` started from the menu, the menu itself and the plugins take the sam
 2. The AVR resets the C64 into the ROML loader (`IRQLoader.65s`, burned into the EPROM: changing it means a new EPROM), waits 200 ms (300 ms for the menu), then sends by NMI a 10-byte header (launch address, page count, start, end, type, NMI routine), the 256-byte launcher (`LoaderStub.65s`, padded with spaces, to `$033C`), then whole pages from the load address.
 3. The launcher sets `$2D`, `$2F` and `$AE` to the end address, restores the NMI and IRQ vectors, `$01=$37`, the display and device 8, then:
    - load address `$0801`, or a hybrid below it whose range reaches `$0809` with the SYS token at `$0805`: relink (`$A533`), CLR, RUN. As after LOAD, a hybrid needs a zero at `$0800`;
-   - `$80xx`: the CBM80 path described under CRT below;
-   - `$E000` and up: the Ultimax path;
-   - anything else: `JMP` to the load address.
-4. Timing (PC harness, `prg-types`): the C64's NMI handler takes at most 54 cycles and each byte leaves at least 23 cycles idle before the next NMI. With the SD reads a byte takes ~68 µs: a 61 KB PRG starts 4.5 s after RETURN.
+   - type `TYPE_CARTRIDGE` selects CBM80 or Ultimax according to the CHIP address.
+   - a PRG at `$80xx` with the CBM80 signature at `$8004`, i.e. a ROML image
+     saved as a PRG, takes the same CBM80 path as a CRT.
+   - other machine-code PRGs jump to the load address. At `$A000–$BFFF` or
+     `$E000–$FFFF` the launcher uses `$01=$35`, at `$D000–$DFFF` it uses `$34`.
+     These banked entries begin with IRQs masked.
+4. The `prg-types` scenario measures NMI timing for each build. `prg-banks`
+   runs machine code starting at `$8000`, `$A000`, `$D000` and `$E000`, then
+   a 4 KB ROML CRT and a ROML image saved as a PRG at `$8000`.
+5. The launcher may take at most 192 bytes (`$033C-$03FB`); it is 192 now,
+   and the assembler stops at the limit.
+
 
 ### CRT File Loading (RAM-copy cartridge launch)
 EasySD can launch a limited set of `.CRT` cartridge image files directly from the SD card. This is not cycle-accurate cartridge emulation: `LoadAndLaunchOpenedFile()` streams the CRT ROM bytes into C64 RAM, then `LoaderStub.65s` jumps into a RAM-copy launch path.
 
 **Mechanism:**
 1. Arduino detects `.crt`/`.CRT` extension and treats it as `TYPE_CARTRIDGE`.
-2. `IsSupportedCrt()` has checked the image before the menu was answered: type 0, one CHIP packet, 8 KB at `$8000` or ending by `$FFFF` from `$E000` up. The load address comes from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77).
+2. `IsSupportedCrt()` has checked the image before the menu was answered: type 0, one CHIP packet, up to 8 KB at `$8000` or page-aligned and ending at `$FFFF` from `$E000` up. The load address comes from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77).
 3. ROM data is streamed from file offset 80 (64-byte CRT header + 16-byte CHIP header) to the C64 and written to RAM at the load address. C64 writes always reach underlying RAM even with EXROM low.
 4. `cartInterface.DisableCartridge()` is called **immediately** after the NMI transfer (before `workingFile.close()`), raising EXROM within ~30 µs. The ROML is gone before the launcher checks CBM80 at `$8004`, and a RAMTAS run by the cartridge or the KERNAL finds the full 64 KB RAM.
-5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): for a CRT, run the KERNAL reset prologue and call its CBM80 check at `$FD02`. On a match, clear the signature byte at `$8004` in RAM and jump through `($8000)`. This prevents a second launch on reset. A missing signature falls back to `$FCE2`. Carts that inspect or restore their own signature may behave differently.
+5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): for a CRT, and for a PRG at `$80xx` that carries the signature, run the KERNAL reset prologue and call its CBM80 check at `$FD02`. On a match, clear the signature byte at `$8004` in RAM and jump through `($8000)`. This prevents a second launch on reset. A missing signature falls back to `$FCE2`. Carts that inspect or restore their own signature may behave differently.
 6. **ULTIMAX_CART branch** (`LoaderStub.65s`, load high byte `>= $E0`): `SEI`, then `$01=$35` (RAM at `$E000–$FFFF`, I/O at `$D000`, as in Ultimax mode), then `JMP ($FFFC)` through the reset vector stored in received RAM. Until 2026-12-14 it set `$34`, which put RAM over I/O as well.
 
 **Supported CRT types:**
-- Simple standard 8 KB ROML-only carts (hw_type=0, EXROM=0, GAME=1) with a CBM80 signature that tolerate running from RAM after transfer.
+- Simple standard 8 KB (or 4 KB) ROML-only carts (hw_type=0, EXROM=0, GAME=1) with a CBM80 signature that tolerate running from RAM after transfer.
 - Simple Ultimax-mode CRTs (EXROM=1, GAME=0) with one ROMH image ending by `$FFFF` (8 KB at `$E000`, 4 KB at `$F000`) only when the code can tolerate the RAM-copy launch and does not depend on true GAME-low/Ultimax memory mapping after startup.
 
 **Known limitations:**
@@ -156,12 +164,14 @@ COMMAND_GET_INFO_FOR_FILE=8, COMMAND_GET_PATH=9
 COMMAND_READ_DIR=10, COMMAND_CHANGE_DIR=11
 COMMAND_STREAM=25, COMMAND_NI_STREAM=26, COMMAND_READ_NEXT_CHUNK=27
 COMMAND_END_TALKING=30, COMMAND_EXIT_TO_MENU=31
+COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PATH=35
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- **Flash**: 32768B max (no bootloader). Release: ~24036B (78%, ~6.7KB free). Debug: ~28982B (94%, ~1.7KB free — tight; SdFat 2.3.0 LFN is ~4KB heavier than the legacy 1.x copy).
-- **SRAM**: 2KB total, ~574B free at boot (release), ~503B free (debug). Keep 300B+ minimum free.
-- Monitor with `FreeStack()`. RAM threshold: `>400`=OK, `>300`=LOW, `≤300`=CRIT!
+- Flash usage is 27482 B in release and 30596 B in debug out of 32768 B.
+- Static SRAM usage is 1465 B in release and 1469 B in debug out of 2048 B.
+- The harness reports the smallest observed stack margin for each scenario.
+  The menu footer measures free SRAM at one instant during a status request.
 
 **Never use:**
 - `strtok()` — static buffer corruption
@@ -222,7 +232,7 @@ if (dirFunc.FindFileSFN(name, strlen(name),
 ```
 
 `FindFileSFN` / `FindDirSFN` walk CWD with `openNext()` (which reads LFN
-entries correctly) and call `getSFN()` on the matching entry. Names that
+entries correctly), match the entire name ignoring ASCII case and call `getSFN()` on the matching entry. Names that
 are already 8.3 (`ELITE.KOA`) round-trip identically.
 
 **SPI speed**: `SPI_FULL_SPEED` for SD init and recovery. No reduced SPI speed profile is used.
@@ -248,16 +258,15 @@ are already 8.3 (`ELITE.KOA`) round-trip identically.
 - **SEL button**: A6 (analog-only — no `digitalRead`). Debounced in `EasySD.ino` with separate press/release thresholds. Release at or before the 1000 ms threshold → `TransferMenu()`. Release strictly after 1000 ms → `ResetNoCartridge()`.
 - **Cold boot policy**: IRQHack64-style — AVR does NOT drive `/RESET` LOW during startup. C64 cold-boots from its own RC reset; AVR initializes SD in parallel. Menu is not auto-loaded on cold boot. **Verified co-required**: parasitic loads on the C64 power rail (Pi1541, IEC2SD on uEliteBoard64 (uni64.com)) must be removed for a stable cold boot.
 - **STATUS_LED**: A7 (NC on PCB — LED is hardware-driven from cartridge 5V rail, always on when powered)
-- **Data bus**: D4-D7 + A0-A3 (PORTD[4:7]/PORTC[0:3]) drive the C64 data bus only while the cartridge transfer path is enabled. Idle state must be true tristate (no AVR pull-ups left latched on the bus). IO1 is NOT connected.
+- **EPROM address lines**: D4-D7 and A0-A3 select the EPROM page. The EPROM drives the C64 data bus when selected. The AVR keeps the page pins configured as outputs.
 - **EXROM glitch prevention**: Set `PORTD |= _BV(PD2)` HIGH *before* `DDRD |= _BV(PD2)` output. Otherwise ~1-2µs LOW glitch causes C64 freeze via ROML assertion.
-- **CBM80 detection window**: Data bus pins must be INPUT (tristate) during CBM80 check so EEPROM drives bus undisturbed.
-- **Transfer speeds**: NMI ~40 KB/s; IO2 streaming ~13.5 KB/s; CvdPlayer: NMI at STARTRASTER=241 via READCART_MODULATED
-- **A5=IRQ, A4=PHI2**: A5 remains reserved; A4/PHI2 is actively read in firmware to synchronize cartridge visibility and bus-drive changes.
+- **Transfer paths**: PRG loading uses NMI. WAV uses the INT1 stream and CVD uses polled IO2 blocks.
+- **A5=IRQ, A4=PHI2**: A5 remains reserved. The firmware uses a settling delay and does not currently gate bus changes on PHI2.
 - **Bench hardware caveat**: On the current repeatedly re-seated test unit, intermittent cartridge-edge or module-header contact can mimic boot/reset firmware faults. In addition, a Nano 3.x can still pass ISP write/verify and yet fail in EasySD runtime use; bench testing has already shown one long-used Nano that would no longer bring up the C64 screen in EasySD while another Nano with the same firmware worked correctly. If touching the cartridge changes startup behavior, or if swapping only the Nano changes the result, treat that as hardware integrity first.
 
 ### EEPROM
 - Last-directory persistence is not an active feature.
-- Startup begins from root; the firmware does not preserve any session-local path across launches.
+- Power-up starts at root. SEL reopens the last launch directory while the Nano retains its state. Reinitializing the card returns to root.
 - The MCU EEPROM is currently reserved for future use and must not be documented as a live boot/navigation dependency.
 
 ---
