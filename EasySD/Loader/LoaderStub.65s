@@ -79,13 +79,12 @@ BORDER			= $D020
 	LDA #$81					;%10000001 ; Enable CIA interrupts
 	STA $DC0D	
 		
-LAUNCH	
+LAUNCH
+	LDA #0
+	STA BORDER
 	JSR SHOULD_RUN_BASIC
 	BCS MACHINELANG
 
-	LDA #00					
-	STA BORDER
-	
 	JSR $A533 ; Relink BASIC line chain, matching the ROM LOAD finalization
 	JSR $A659 ;"CLR" 	
 	JMP $A7AE ;"RUN" 
@@ -110,6 +109,7 @@ SHOULD_RUN_BASIC
 	LDA DATA_LOW
 	CMP #$01
 	BEQ LAUNCH_BASIC
+	BCC CHECK_HYBRID
 LAUNCH_MACHINE
 	SEC
 	RTS
@@ -131,22 +131,43 @@ LAUNCH_BASIC
 	CLC
 	RTS
 
-MACHINELANG 
-	LDA DATA_HIGH
-	CMP #$80
-	BEQ CARTRIDGE
-	CMP #$E0					; $E0/$F0 = Ultimax ROM (EXROM=1,GAME=0): $E000-$FFFF
-	BCS ULTIMAX_CART			; catches both $E0 and $F0 (4KB at $F000)
-	LDA #00					
-	STA BORDER	
-	JMP (DATA_LOW)				; Leave control to loaded stuff 
-
-CARTRIDGE
-	LDA #$00
-	STA BORDER
+MACHINELANG
+	LDX DATA_HIGH
 	LDA TYPE
 	CMP #TYPE_CARTRIDGE
-	BNE KERNAL_RESET
+	BEQ CARTRIDGE
+	; A cartridge image saved as a PRG at $80xx starts like the CRT,
+	; through its CBM80 vector. $FD02 leaves X=0 on a match, which the
+	; CARTRIDGE branch takes as ROML, and 1-5 otherwise, below $A0.
+	CPX #$80
+	BNE +
+	JSR $FD02
+	BEQ CARTRIDGE
++
+	; A PRG can start in a ROM window too. Leave the normal mapping
+	; for RAM entries (including the plugins at $C000).
+	CPX #$A0
+	BCC START_PRG
+	CPX #$C0
+	BCC BANK_PRG
+	CPX #$D0
+	BCC START_PRG
+BANK_PRG
+	SEI
+	LDA #$35
+	CPX #$D0
+	BCC SET_BANK
+	CPX #$E0
+	BCS SET_BANK
+	LDA #$34
+SET_BANK
+	STA $01
+START_PRG
+	JMP (DATA_LOW)
+
+CARTRIDGE
+	CPX #$E0
+	BCS ULTIMAX_CART
 	; Mirror the KERNAL reset prologue through the CBM80 check. The CRT
 	; lives in RAM and survives /RESET. Consume its signature once, leaving
 	; both vectors and the register state at cold entry intact.
@@ -171,8 +192,6 @@ ULTIMAX_CART
 	SEI
 	LDA #$35
 	STA $01
-	LDA #$00
-	STA BORDER
 	JMP ($FFFC)					; reset vector stored in RAM by the received ROM data
 
 	.cerror * > $03FC, "Loader stub exceeds cassette buffer"
