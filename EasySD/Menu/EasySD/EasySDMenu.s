@@ -9,11 +9,6 @@
 
 
 ; --- Menu Constants ---
-COMMANDENTERMASK = $00
-COMMANDNEXTPAGE  = $40
-COMMANDPREVPAGE  = $41
-PATH_MAX         = 96
-PATHBUF_SIZE     = 160
 DIRLOAD_PAGES    = 3
 DIRLOAD_TOTAL_BYTES = DIRLOAD_PAGES * 256
 
@@ -108,6 +103,7 @@ MENU_START
 	LDX #<MSG_SD_READ_ERR
 	LDY #>MSG_SD_READ_ERR
 	JSR STATUS_LINE
+	JSR PROT_EnableDisplay
 	JMP _after_mem_status
 _dir_ok
 	JSR SHOW_MEMORY_STATUS
@@ -157,8 +153,6 @@ SKIPMUSIC
 		  	
 UP
 	JSR STATUS_CLEAR
-	LDX #COMMANDENTERMASK
-	STX COMMANDBYTE
 	JSR GETCURRENTROW		; X = current row
 	BNE UP_MOVE			; X > 0 → normal move
 	; --- at top of page (X=0) ---
@@ -180,9 +174,9 @@ UP_MOVE
 	JMP INPUT_GET
 
 DOWN
+	LDA CURPAGEITEMS
+	BEQ INPUT_GET
 	JSR STATUS_CLEAR
-	LDX #COMMANDENTERMASK
-	STX COMMANDBYTE
 	JSR GETCURRENTROW		; X = current row
 	INX				; tentative next row
 	CPX CURPAGEITEMS		; at end of page?
@@ -208,9 +202,6 @@ DOWN_MOVE
 	JSR SCROLL_DELAY
 	JMP INPUT_GET
 
-; Below routine fills the COMMANDBYTE to the relevant action taken by the user.
-; With the start of the ENTER control byte is sent to micro by modulating raster interrupts
-
 
 NEXTPAGE
 	JSR STATUS_CLEAR
@@ -221,16 +212,8 @@ NEXTPAGE
 	JMP INPUT_GET
 EXECNEXT
 	INC CURPAGEINDEX	
-	LDX #COMMANDNEXTPAGE
-	STX COMMANDBYTE
 	JSR PROT_DisableDisplay
 	JMP DOREADDIRECTORY
-	
-SPLAY 	
-	LDX #$45
-	STX COMMANDBYTE
-	CLV
-	BVC ENTER
 	
 PREVPAGE  	  	  	
 	JSR STATUS_CLEAR
@@ -239,37 +222,18 @@ PREVPAGE
   	JMP INPUT_GET 
 EXECPREV
 	DEC CURPAGEINDEX
-	LDX #COMMANDPREVPAGE
-	STX COMMANDBYTE	
 	JSR PROT_DisableDisplay	
 	JMP DOREADDIRECTORY
 	
 ENTER  	  
 
 	JSR STATUS_CLEAR
-	;Decide if it's a file selection or special command (previous / next)
-	LDA COMMANDBYTE
-	AND #$40
-	BEQ _enter_regular
-	JSR PROT_DisableDisplay
-	JMP SPECIALCMD
-_enter_regular
+	LDA CURPAGEITEMS
+	BEQ INPUT_GET
 	JSR GETCURRENTROW
-	JSR ISDIRECTORY	
-	BNE NODIRECTORY	
-
+	JSR ISDIRECTORY
+	BNE NODIRECTORY
 	JSR PROT_DisableDisplay
-	JSR ISPREVIOUSDIRECTORY
-	BCS NOPREV
-	JSR GOBACK
-	; Reset page index after navigating to parent directory.
-	LDA #0
-	STA CURPAGEINDEX
-	;JMP NEWCONTENT
-	JMP DOREADDIRECTORY
-
-NOPREV
-	; Enter directory (Arduino updates currentPath authoritatively)
 	JMP ENTERDIR
 
 ; ------------------------------------------------------------
@@ -291,16 +255,23 @@ PROT_GetCurrentPath
 	AND #VIC_DEN
 	PHA				; display state to restore
 	JSR PROT_DisableDisplay		; badlines stop from the next frame
-	; Receive 256 bytes into PLUGIN_HEADER (safe scratch, not screen RAM)
+	LDA #COMMAND_GET_PATH
+	JSR PROT_Send
+	JSR PROT_WaitProcessing
+	BCS _gcp_done
+	JSR RECEIVE_PATH
+	CLC
+_gcp_done
+	PLA				; keeps the carry
+	BEQ +
+	JSR PROT_EnableDisplay
++	RTS
+
+RECEIVE_PATH
 	LDA #<PLUGIN_HEADER
 	STA ZP_IRQ_API_DATA_LO
 	LDA #>PLUGIN_HEADER
 	STA ZP_IRQ_API_DATA_HI
-	; Send command
-	LDA #COMMAND_GET_PATH
-	JSR PROT_Send
-	JSR PROT_WaitProcessing
-	BPL _gcp_error		; positive value = error code
 	; Receive 1 page (256 bytes): path in [0..63], rest zeros
 	LDA #$01
 	STA ZP_IRQ_API_DATA_LENGTH
@@ -314,15 +285,7 @@ _gcp_copy
 	INY
 	CPY #64
 	BNE _gcp_copy
-	CLC
-	BCC _gcp_done
-_gcp_error
-	SEC
-_gcp_done
-	PLA				; keeps the carry
-	BEQ +
-	JSR PROT_EnableDisplay
-+	RTS
+	RTS
 
 ; ------------------------------------------------------------
 ; SHOW_MEMORY_STATUS
@@ -517,12 +480,11 @@ _eld_done
 
 
 ENTERDIR
-	; Set filename from selected directory record and change directory by name.
-	; This is the proven path used in the stable 5331f47 flow.
-	LDX NAMELOW
-	LDY NAMEHIGH
-	JSR PROT_SetNameZ
-	JSR PROT_ChangeDirectory
+	; Byte 31 is the type, never part of a name. Use the same row as
+	; the listing, including ".." and names with identical previews.
+	LDA CURPAGEINDEX
+	LDX CURRENTROW
+	JSR PROT_ChangeDirectoryIndex
 	BCS CHANGEDIRFAIL
 	; Reset page index — new directory always starts at page 0.
 	; Without this, a stale CURPAGEINDEX causes startingIndex > count on
@@ -610,11 +572,23 @@ PLUGIN
 	JMP *			; the firmware resets the C64 into the loader
 
 PLUGIN_PRG_PATH
-	JSR GETCURRENTROW
-	JSR PrepareFileNameParameter
-
-	; FILE_PATH_BUF/PATHBUFFER now contains the selected media file's absolute path.
-	; Keep that for the plugin to consume, but invoke the plugin executable itself.
+	; Ask for the complete name of this row. The launch wipes PATHBUFFER
+	; but the RAM under the KERNAL survives for LOADMEDIAPATH.
+	JSR PROT_DisableDisplay
+	LDA #COMMAND_GET_MEDIA_PATH
+	JSR PROT_Send
+	LDA CURPAGEINDEX
+	JSR PROT_Send
+	LDA CURRENTROW
+	JSR PROT_Send
+	JSR PROT_WaitProcessing
+	BCS LAUNCH_FAILED
+	JSR RECEIVE_PATH
+	LDY #FILE_PATH_SHADOW_MAX-1
+-	LDA PATHBUFFER,Y
+	STA FILE_PATH_SHADOW,Y
+	DEY
+	BPL -
 	LDX #<PLUGINNAME
 	LDY #>PLUGINNAME
 	JSR PROT_SetNameZ
@@ -821,40 +795,6 @@ _pld_color
 	BNE _pld_color
 	JMP PROT_DisableDisplay
 
-SPECIALCMD
-
-	; INVOKE PLUGIN
-
-	
-GOBACK
-	; Send ".." to the Arduino. Arduino navigates one level up and updates
-	; its authoritative currentPath. C64 queries the new path via PROT_GetCurrentPath.
-	LDA #>PARENTDIR
-	TAY
-	LDA #<PARENTDIR
-	TAX
-	JSR PROT_SetNameZ
-	JSR PROT_ChangeDirectory
-	BCS CHANGEDIRFAIL
-	DELAYFRAMES 2
-	RTS
-	
-	
-ISPREVIOUSDIRECTORY
-	LDY #$00
-	LDA (NAMELOW), Y
-	CMP #$2E
-	BNE +
-	INY
-	LDA (NAMELOW), Y
-	CMP #$2E
-	BNE +
-	CLC
-	RTS
-+
-	SEC
-	RTS
-	
 NEWCONTENT
 ; Update the screen with the new content got from micro
 
@@ -915,20 +855,6 @@ FD
 	BNE FD
 	RTS
 	
-SETFILENAME
-	JSR GETCURRENTROW
-
-	; Build absolute path in PATHBUFFER via PrepareFileNameParameter
-	JSR PrepareFileNameParameter
-	; (always succeeds — path fits PATH_MAX by design)
-
-	; Set filename for PROT_InvokeWithName using null-terminated PATHBUFFER
-	LDX #<PATHBUFFER
-	LDY #>PATHBUFFER
-	JSR PROT_SetNameZ
-	CLC
-	RTS
-
 ISDIRECTORY
 	LDA NAMESLO, X
 	STA NAMELOW
@@ -1479,8 +1405,6 @@ FINISH
 ACTUALFINISH
 	JSR DRAWDECORATIONS
 	JSR DRAW_SCROLL_INDICATORS
-	LDX #COMMANDENTERMASK
-	STX COMMANDBYTE
 	RTS
 
 ; ------------------------------------------------------------
@@ -1775,79 +1699,6 @@ _pdh_col
 
 
 ; ------------------------------------------------------------
-; PrepareFileNameParameter
-;   Input : X = current row (set by caller via GETCURRENTROW)
-;   Output: PATHBUFFER = "/current/path/filename\0" (null-terminated)
-;           Carry clear always (path fits within PATH_MAX by design)
-;   Modifies: A, X, Y, NAMELOW, NAMEHIGH, $08, $09, $0A
-; ------------------------------------------------------------
-PrepareFileNameParameter:
-	; 1. Save current row, fetch current path → PATHBUFFER[0..63]
-	STX $08
-	JSR PROT_GetCurrentPath		; PATHBUFFER[0..63] = "/GAMES/ACTION\0..."
-	LDX $08				; restore row
-
-	; 2. Point NAMELOW/NAMEHIGH to selected filename (source)
-	LDA NAMESLO, X
-	STA NAMELOW
-	LDA NAMESHI, X
-	STA NAMEHIGH
-
-	; 3. Find null terminator in PATHBUFFER (= path length)
-	LDY #0
-_pfp_scan
-	LDA PATHBUFFER, Y
-	BEQ _pfp_end_path
-	INY
-	CPY #PATH_MAX
-	BNE _pfp_scan
-_pfp_end_path
-	; Y = length of path string (position of null byte)
-	; If path is just "/" (Y==1), don't append an extra slash
-	CPY #1
-	BEQ _pfp_no_slash
-	LDA #$2F			; '/'
-	STA PATHBUFFER, Y
-	INY
-_pfp_no_slash
-	; 4. Set $09/$0A = PATHBUFFER + Y (destination for filename append)
-	TYA
-	CLC
-	ADC #<PATHBUFFER
-	STA $09
-	LDA #>PATHBUFFER
-	ADC #0
-	STA $0A
-	; 5. Copy filename from (NAMELOW/NAMEHIGH)[Y] → ($09/$0A)[Y]
-	LDY #0
-_pfp_copy
-	LDA (NAMELOW), Y
-	BEQ _pfp_null_term
-	STA ($09), Y
-	INY
-	CPY #MAXFILENAMELENGTH
-	BNE _pfp_copy
-_pfp_null_term
-	LDA #0
-	STA ($09), Y			; null-terminate
-
-	; 6. Mirror PATHBUFFER → FILE_PATH_SHADOW ($FF00). The launch sequence wipes
-	;    $033C-$043B, but $FF00+ survives because writes go to RAM under KERNAL
-	;    ROM regardless of $01. Plugins recover the path from there with banking
-	;    switched to $01=$35.
-	LDY #0
-_pfp_shadow
-	LDA PATHBUFFER, Y
-	STA FILE_PATH_SHADOW, Y
-	BEQ _pfp_shadow_done
-	INY
-	CPY #FILE_PATH_SHADOW_MAX - 1
-	BNE _pfp_shadow
-	LDA #0
-	STA FILE_PATH_SHADOW, Y		; force null-terminate at last slot
-_pfp_shadow_done
-	CLC
-	RTS
 
 ; PUSHDIRNAME and POPDIRNAME removed: Arduino is now the single source
 ; of truth for the current path. C64 queries via PROT_GetCurrentPath.
@@ -1968,7 +1819,6 @@ DISPLAYSCREENGRAPHICS
 
 	
 	
-COMMANDBYTE	.BYTE 0
 COMMANDARG  .BYTE 0, 0, 0, 0
 CURRENTROW	.BYTE 0
 LAUNCH_ROW	.BYTE 0		; LAUNCH_FAILED: cursor row of the refused entry
@@ -1996,10 +1846,6 @@ MAXDIRITEMS = 21
 NAMESLO   .byte <(-)
 NAMESHI   .byte >(-)
 
-PARENTDIR
-	.TEXT ".."
-	.FILL 30,0
-
 SID
 .include "../../Loader/CartLibStream.s"
 .include "Filename.s"
@@ -2013,8 +1859,8 @@ CURPAGEINDEX	.BYTE 0
 ; Directory metadata and entries buffer
 ; IMPORTANT: CURPAGEITEMS and PAGECOUNT must be immediately before GAMELIST
 ; because DIRLOAD = GAMELIST - 2 points to CURPAGEITEMS
-CURPAGEITEMS	.BYTE 5
-PAGECOUNT		.BYTE 1
+CURPAGEITEMS	.BYTE 0
+PAGECOUNT		.BYTE 0
 GAMELIST
 DIRLOAD = GAMELIST - 2
 ; PROT_ReceiveFragment writes whole 256-byte pages starting at DIRLOAD.
@@ -2110,15 +1956,15 @@ MSG_UNSUPPORTED_FILE
 ERROR_TEXT_CODES
 	.byte 0, ERR_NOT_INITIALIZED, ERR_FILE_NOT_FOUND, ERR_FILE_CANNOT_BE_OPENED
 	.byte ERR_CANT_SEEK, ERR_INVALID_ARGUMENT, ERR_DIR_NOT_FOUND, ERR_INVALID_CONTENT
-	.byte ERR_PLUGIN_NOT_FOUND, ERR_PLUGIN_DAMAGED, ERR_UNSUPPORTED_CRT
+	.byte ERR_PLUGIN_NOT_FOUND, ERR_PLUGIN_DAMAGED, ERR_UNSUPPORTED_CRT, ERR_PATH_TOO_LONG
 ERROR_TEXT_LO
 	.byte <MSG_ERR_OTHER, <MSG_ERR_NOT_READY, <MSG_ERR_NOT_FOUND, <MSG_ERR_NO_OPEN
 	.byte <MSG_SD_READ_ERR, <MSG_ERR_STALE, <MSG_ERR_NO_FOLDER, <MSG_ERR_CONTENT
-	.byte <MSG_ERR_NO_PLUGIN, <MSG_ERR_BAD_PLUGIN, <MSG_ERR_CRT
+	.byte <MSG_ERR_NO_PLUGIN, <MSG_ERR_BAD_PLUGIN, <MSG_ERR_CRT, <MSG_ERR_PATH
 ERROR_TEXT_HI
 	.byte >MSG_ERR_OTHER, >MSG_ERR_NOT_READY, >MSG_ERR_NOT_FOUND, >MSG_ERR_NO_OPEN
 	.byte >MSG_SD_READ_ERR, >MSG_ERR_STALE, >MSG_ERR_NO_FOLDER, >MSG_ERR_CONTENT
-	.byte >MSG_ERR_NO_PLUGIN, >MSG_ERR_BAD_PLUGIN, >MSG_ERR_CRT
+	.byte >MSG_ERR_NO_PLUGIN, >MSG_ERR_BAD_PLUGIN, >MSG_ERR_CRT, >MSG_ERR_PATH
 ERROR_TEXT_COUNT = ERROR_TEXT_LO - ERROR_TEXT_CODES
 	.cerror ERROR_TEXT_HI - ERROR_TEXT_LO != ERROR_TEXT_COUNT, "error text tables out of step"
 	.cerror ERROR_TEXT_LO - ERROR_TEXT_CODES != ERROR_TEXT_COUNT, "error text tables out of step"
@@ -2144,6 +1990,8 @@ MSG_ERR_NO_PLUGIN
 MSG_ERR_BAD_PLUGIN
 	#STATUSMSG "PLUGIN DAMAGED: "
 	.cerror len("PLUGIN DAMAGED: ") + 13 > 34, "plugin text too long for the name"
+MSG_ERR_PATH
+	#STATUSMSG "MEDIA PATH LONGER THAN 63 BYTES"
 MSG_ERR_CRT
 	#STATUSMSG "CRT TYPE NOT SUPPORTED"
 

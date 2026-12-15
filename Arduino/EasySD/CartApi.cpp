@@ -23,13 +23,13 @@ static_assert(sizeof(DirSortSlot) * PAGE_ROWS <= NON_INTERRUPTED_BUFFER_SIZE, "s
 static union {
   DirSortSlot slots[PAGE_ROWS];
   struct {
-    volatile uint8_t stream1[DOUBLE_BUFFER_SIZE];
-    volatile uint8_t stream2[DOUBLE_BUFFER_SIZE];
+    uint8_t stream1[DOUBLE_BUFFER_SIZE];
+    uint8_t stream2[DOUBLE_BUFFER_SIZE];
   } io2;
   uint8_t ni[NON_INTERRUPTED_BUFFER_SIZE];
   uint8_t args[MAX_ARGUMENTS_LENGTH + 2];
 } sharedBuf;
-volatile static uint16_t streamBufferIndex;
+volatile static uint8_t streamBufferIndex;
 volatile static unsigned long lastStreamRequestTime = 0;
 static const char kMemStatusPrefix[] PROGMEM = "   MCU SRAM:";
 static const char kMemStatusC64Stk[] PROGMEM = "B C64 STK:";
@@ -45,9 +45,11 @@ static uint8_t s_pageSize;
 static Boundary& boundary(uint8_t page) { return s_boundaries[page % 16]; }
 static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
-// Shared SFN resolution buffer — only one command handler runs at a time,
-// so a single file-scope buffer replaces four separate static locals (-48 B SRAM).
-static char s_sfnBuf[16];
+// During command handling the NI buffer is idle. Leave args[0..129]
+// intact, even when walking a path. CRT validation uses bytes 194..273.
+// KOA can reuse the SFN space once both files have been opened.
+static char* const pathScratch = (char*)sharedBuf.ni + 130;
+static char* const s_sfnBuf = (char*)sharedBuf.ni + 274;
 
 static void InvalidatePageEntryCache() {
   s_pageEntryCount = 0;
@@ -193,7 +195,7 @@ __attribute__((noinline)) static void HandleResponse(unsigned char response, uin
 #define BUFFER_SIZE 16
 void CartApi::HandleReadFile() {
   uint8_t fileBuffer[BUFFER_SIZE];
-  GetArgumentsStatic(1);
+  if (!GetArgumentsStatic(1)) return;
   unsigned int dataLength = Arguments[0];
   unsigned int totalLength = dataLength*256;
   unsigned int actualLength = 0;
@@ -266,7 +268,7 @@ void CartApi::HandleReadFile() {
 }
 
 void CartApi::HandleOpenFile() {
-  GetArgumentsDynamic(1);
+  if (!GetArgumentsDynamic(1)) return;
   uint8_t protocolFlags = Arguments[0];
   unsigned int fileNameLength = Arguments[1];
 
@@ -283,19 +285,12 @@ void CartApi::HandleOpenFile() {
   if (fileNameLength == 0) { HandleResponse(INVALID_ARGUMENT, 1); return; }
   char* fileName = (char*)&Arguments[2];
 
-  // Ensure NUL-termination within our buffer
-  if (fileNameLength < MAX_ARGUMENTS_LENGTH) {
-    fileName[fileNameLength] = 0;
-  } else {
-    fileName[MAX_ARGUMENTS_LENGTH - 1] = 0;
-  }
-
   const char* openName = fileName;
   bool restoreCwd = false;
   // Reuse NI-buffer tail (bytes 130–193) instead of a local array — saves 64B of
   // stack.  ni[130+] is never active during command dispatch; args occupies only
   // ni[0..129].  All callers of HandleOpenFile are serialised (no re-entrancy).
-  char* savedPath = reinterpret_cast<char*>(sharedBuf.ni + 130);
+  char* savedPath = pathScratch;
 
   // SdFat 2.x absolute LFN paths are unreliable. For absolute paths, temporarily
   // switch the CWD to the parent directory, open the basename, then restore CWD.
@@ -312,10 +307,7 @@ void CartApi::HandleOpenFile() {
     restoreCwd = true;
 
     if (lastSlash == fileName) {
-      if (strcmp(savedPath, "/") != 0 && !dirFunc.NavigateToPath("/")) {
-        HandleResponse(DIR_NOT_FOUND, 1);
-        return;
-      }
+      if (strcmp(savedPath, "/") != 0) dirFunc.ToRoot();
     } else {
       *lastSlash = '\0';
       bool navOk = dirFunc.NavigateToPath(fileName);
@@ -333,7 +325,7 @@ void CartApi::HandleOpenFile() {
   // opening by SFN is reliable.  If FindFileSFN returns false the file does
   // not exist yet — the original name is kept so O_CREAT paths can write a
   // brand-new file under its user-chosen LFN.
-  if (dirFunc.FindFileSFN(openName, (uint8_t)strlen(openName), s_sfnBuf, sizeof(s_sfnBuf))) {
+  if (dirFunc.FindFileSFN(openName, (uint8_t)strlen(openName), s_sfnBuf, 16)) {
     openName = s_sfnBuf;
   }
 
@@ -358,7 +350,6 @@ void CartApi::HandleOpenFile() {
   }
 }
 void CartApi::HandleCloseFile() {
-  GetArgumentsStatic(0);
 
   if (!workingFile.isOpen()) {
     HandleResponse(FILE_IS_NOT_OPENED, 1);
@@ -373,7 +364,7 @@ void CartApi::HandleCloseFile() {
 
 
 void CartApi::HandleWriteFile() {
-  GetArgumentsStatic(32);
+  if (!GetArgumentsStatic(WRITE_BUFFER_SIZE)) return;
   if (!workingFile.isOpen()) {
     HandleResponse(FILE_IS_NOT_OPENED, 0);
     return;
@@ -393,22 +384,17 @@ void CartApi::HandleWriteFile() {
 }
 
 void CartApi::HandleDeleteFile() {
-  GetArgumentsDynamic(1);
+  if (!GetArgumentsDynamic(1)) return;
   // Arguments[0] = flags (reserved, sent by protocol but not currently used)
   unsigned int fileNameLength = Arguments[1];
   char* fileName = (char*)&Arguments[2];
 
   if (fileNameLength == 0) { HandleResponse(INVALID_ARGUMENT, 0); return; }
-  if (fileNameLength < MAX_ARGUMENTS_LENGTH) {
-    fileName[fileNameLength] = 0;
-  } else {
-    fileName[MAX_ARGUMENTS_LENGTH-1] = 0;
-  }
 
   // Resolve LFN→SFN so sd.remove() works for files with spaces/lowercase.
   // sd.exists check is folded into the resolver: no match means no file.
   if (!dirFunc.FindFileSFN(fileName, (uint8_t)strlen(fileName),
-                           s_sfnBuf, sizeof(s_sfnBuf))) {
+                           s_sfnBuf, 16)) {
     HandleResponse(FILE_NOT_FOUND, 0);
     return;
   }
@@ -420,7 +406,7 @@ void CartApi::HandleDeleteFile() {
 }
 
 void CartApi::HandleSeekFile() {
-  GetArgumentsStatic(3);
+  if (!GetArgumentsStatic(3)) return;
   unsigned int seekDirection = Arguments[0];
   uint8_t low  = Arguments[1];
   uint8_t high = Arguments[2];
@@ -439,7 +425,7 @@ void CartApi::HandleSeekFile() {
 
 
 void CartApi::HandleLongSeekFile() {
-  GetArgumentsStatic(5);
+  if (!GetArgumentsStatic(5)) return;
   unsigned int seekDirection = Arguments[0];
   uint8_t low      = Arguments[1];
   uint8_t high     = Arguments[2];
@@ -461,7 +447,6 @@ void CartApi::HandleLongSeekFile() {
 
 
 void CartApi::HandleGetInfoForFile() {
-  GetArgumentsStatic(0);
   if (!workingFile.isOpen()) {
     LOG_LOAD_INFO_NO_FILE();
     HandleResponse(FILE_IS_NOT_OPENED, 0);
@@ -486,25 +471,49 @@ void CartApi::HandleGetInfoForFile() {
   delayMicroseconds(20);
 }
 
-void CartApi::HandleGetPath() {
-  GetArgumentsStatic(0);
-  const char* path = dirFunc.currentPath;
+// The menu transports just 31 display bytes per row. Resolve selections
+// through the same sorted page as PRG launches, including equal previews.
+static bool CachedRow(uint8_t page, uint8_t row) {
+  return page == s_pageEntryPage && row < s_pageEntryCount;
+}
+
+void CartApi::HandleGetPath(bool media) {
+  char* path = (char*)sharedBuf.ni;
+  if (media) {
+    if (!GetArgumentsStatic(2)) return;
+    const uint8_t page = Arguments[0], row = Arguments[1];
+    if (!CachedRow(page, row) || s_pageRows[row] == INVALID_DIR_IDX) {
+      HandleResponse(INVALID_ARGUMENT, 1);
+      return;
+    }
+    uint8_t type;
+    char* name = path + 64;
+    if (!dirFunc.GetEntryByDirIdx(s_pageRows[row], name, 64, &type) ||
+        (type != ENTRY_TYPE_WAV && type != ENTRY_TYPE_CVD)) {
+      HandleResponse(FILE_NOT_FOUND, 1);
+      return;
+    }
+    strcpy(path, dirFunc.currentPath);
+    if (strlen(path) + (path[1] != 0) + strlen(name) >= 64) {
+      HandleResponse(PATH_TOO_LONG, 1);
+      return;
+    }
+    if (path[1]) strcat(path, "/");
+    strcat(path, name);
+  } else {
+    strcpy(path, dirFunc.currentPath);
+  }
+  const uint8_t length = strlen(path);
+  memset(path + length, 0, 256 - length);
   HandleResponse(SUCCESSFUL, 1);
-  // Keep 256-byte page framing deterministic for the C64 receiver.
   cartInterface.ResetIndex();
   noInterrupts();
-  for (uint8_t i = 0; i < 64; i++) {
-    cartInterface.TransmitByteFast(path[i]);
-  }
-  for (uint8_t i = 0; i < 192; i++) {
-    cartInterface.TransmitByteFast(0);
-  }
+  for (uint16_t i = 0; i < 256; ++i) cartInterface.TransmitByteFast(sharedBuf.ni[i]);
   interrupts();
   delayMicroseconds(20);
 }
 
 void CartApi::HandleGetMemoryStatus() {
-  GetArgumentsStatic(0);
   const uint16_t avrFreeSram = FreeAvrSram();
 
   // Build the full 256-byte response in RAM first, then transmit with a
@@ -570,7 +579,7 @@ void CartApi::HandleReadDirectory() {
   // after the scan completes, and the C64 proceeds instantly.
   cartInterface.SetPage(0);
 
-  GetArgumentsStatic(3);
+  if (!GetArgumentsStatic(3)) return;
   // Copy args to locals before sharedBuf is repurposed for the sort buffer.
   const uint8_t numberOfEntries = Arguments[0];
   const uint8_t dataLength      = Arguments[1];
@@ -578,8 +587,8 @@ void CartApi::HandleReadDirectory() {
 
   LOGIV(DIR, "RD pg=%u cnt=%u", startPage, dirFunc.GetCount());
 
-  if (!m_argsOk || !numberOfEntries || numberOfEntries > PAGE_ROWS ||
-      (uint16_t)dataLength * 256 < 2 + 32 * numberOfEntries) {
+  if (!numberOfEntries || numberOfEntries > PAGE_ROWS ||
+      (uint16_t)dataLength * 256 < 2u + 32u * numberOfEntries) {
     HandleResponse(INVALID_ARGUMENT, 1);
     return;
   }
@@ -694,7 +703,7 @@ void CartApi::HandleReadDirectory() {
 }
 
 void CartApi::HandleChangeDirectory() {
-  GetArgumentsDynamic(0);
+  if (!GetArgumentsDynamic(0)) return;
   unsigned int fileNameLength = Arguments[0];
 
   if (fileNameLength == 0) {
@@ -705,13 +714,7 @@ void CartApi::HandleChangeDirectory() {
 
   char * fileName = (char *) &Arguments[1];
 
-  if (fileNameLength < MAX_ARGUMENTS_LENGTH) {
-    fileName[fileNameLength] = '\0';
-  } else {
-    fileName[MAX_ARGUMENTS_LENGTH - 1] = '\0';
-  }
-
-  bool success = dirFunc.ChangeDirectoryBasename(fileName);
+  bool success = dirFunc.ChangeDirectoryBasename(fileName, pathScratch);
 
   if (success) {
     InvalidatePageEntryCache();
@@ -723,61 +726,48 @@ void CartApi::HandleChangeDirectory() {
 }
 
 void CartApi::HandleChangeDirectoryIndex() {
-  GetArgumentsStatic(2);
+  if (!GetArgumentsStatic(2)) return;
 
   const uint8_t pageIndex = Arguments[0];
   const uint8_t rowIndex = Arguments[1];
 
   LOGIV(DIR, "CDI pg=%u row=%u", pageIndex, rowIndex);
 
-  if (rowIndex >= 21) {
-    LOGE(DIR, "CDI row>=21");
+  if (!CachedRow(pageIndex, rowIndex)) {
     HandleResponse(INVALID_ARGUMENT, 1);
     return;
   }
-
-  const uint16_t visibleIndex = static_cast<uint16_t>(pageIndex) * 21u + rowIndex;
-
-  // Two-step process to avoid stack overflow: FindDirectoryNameByVisibleIndex
-  // has a local File object (~32B); calling ChangeDirectoryBasename from within
-  // it would keep that object on the stack during the deep ChangeDirectory →
-  // sd.chdir → ResyncDirFromCwd → CountEntries chain (~280B total).  By
-  // splitting, the File is released before the chdir chain starts.
-  char* selectedName = reinterpret_cast<char*>(&Arguments[2]);
-  const size_t selectedNameSize = MAX_ARGUMENTS_LENGTH;
-
-  bool success = dirFunc.FindDirectoryNameByVisibleIndex(
-      visibleIndex, selectedName, selectedNameSize);
-  if (success) {
-    success = dirFunc.ChangeDirectoryBasename(selectedName);
-  }
+  const uint16_t index = s_pageRows[rowIndex];
+  char* name = (char*)&Arguments[2];
+  uint8_t type;
+  // Only the synthetic ".." row has no FAT index. A name of 63 bytes
+  // cannot fit under "/" and is rejected before chdir, even if truncated.
+  const bool success = index == INVALID_DIR_IDX
+      ? dirFunc.GoBack(pathScratch)
+      : dirFunc.GetEntryByDirIdx(index, name, 64, &type) && type == ENTRY_TYPE_DIR &&
+        dirFunc.ChangeDirectoryBasename(name, pathScratch);
 
   if (success) {
     InvalidatePageEntryCache();
     LOGIV(DIR, "CDI OK %s", dirFunc.currentPath);
     HandleResponse(SUCCESSFUL, 1);
   } else {
-    LOGEV(DIR, "CDI FAIL vis=%u", visibleIndex);
+    LOGEV(DIR, "CDI FAIL idx=%u", index);
     HandleResponse(DIR_NOT_FOUND, 1);
   }
 }
 
 void CartApi::HandleDeleteDirectory() {
-  GetArgumentsDynamic(1);
+  if (!GetArgumentsDynamic(1)) return;
   // Arguments[0] = flags (reserved, sent by protocol but not currently used)
   unsigned int fileNameLength = Arguments[1];
   char* fileName = (char*)&Arguments[2];
 
   if (fileNameLength == 0) { HandleResponse(INVALID_ARGUMENT, 0); return; }
-  if (fileNameLength < MAX_ARGUMENTS_LENGTH) {
-    fileName[fileNameLength] = 0;
-  } else {
-    fileName[MAX_ARGUMENTS_LENGTH-1] = 0;
-  }
 
   // Resolve LFN→SFN so sd.rmdir() works for dirs with spaces/lowercase.
   if (!dirFunc.FindDirSFN(fileName, (uint8_t)strlen(fileName),
-                          s_sfnBuf, sizeof(s_sfnBuf))) {
+                          s_sfnBuf, 16)) {
     HandleResponse(DIR_NOT_FOUND, 0);
     return;
   }
@@ -789,17 +779,12 @@ void CartApi::HandleDeleteDirectory() {
 }
 
 void CartApi::HandleCreateDirectory() {
-  GetArgumentsDynamic(1);
+  if (!GetArgumentsDynamic(1)) return;
   // Arguments[0] = flags (reserved, sent by protocol but not currently used)
   unsigned int fileNameLength = Arguments[1];
   char* fileName = (char*)&Arguments[2];
 
   if (fileNameLength == 0) { HandleResponse(INVALID_ARGUMENT, 0); return; }
-  if (fileNameLength < MAX_ARGUMENTS_LENGTH) {
-    fileName[fileNameLength] = 0;
-  } else {
-    fileName[MAX_ARGUMENTS_LENGTH-1] = 0;
-  }
 
   if (sd.exists(fileName)) {
     HandleResponse(DIR_ALREADY_EXISTS, 0);
@@ -914,12 +899,13 @@ static void SendLoaderStub() {
 }
 
 // The RAM launcher runs what fits a plain ROML or Ultimax slot: a type 0
-// cartridge whose single CHIP packet is 8 KB at $8000 or ends by $FFFF from
-// $E000 up. Bank-switched and 16 KB images would start and then crash.
+// cartridge whose single CHIP packet is up to 8 KB at $8000, or page-aligned
+// from $E000 up and ending at $FFFF. Bank-switched and 16 KB images would
+// start and then crash.
 static bool IsSupportedCrt(File& file) {
   // CRT header and the first CHIP header. ni[130+] is free during command
   // dispatch (see HandleOpenFile); a local copy would cost 80 B of stack.
-  uint8_t* head = sharedBuf.ni + 130;
+  uint8_t* head = sharedBuf.ni + 194;
   if (!file.seek(0) || file.read(head, 80) != 80 ||
       memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] || head[23] ||
       memcmp_P(head + 64, PSTR("CHIP"), 4) != 0) {
@@ -928,8 +914,9 @@ static bool IsSupportedCrt(File& file) {
   const uint16_t load = ((uint16_t)head[76] << 8) | head[77];
   const uint16_t size = ((uint16_t)head[78] << 8) | head[79];
   if (size == 0 || file.size() != 80UL + size) return false;  // one CHIP only
-  if (load == 0x8000) return size <= 0x2000;
-  return load >= 0xE000 && 0x10000UL - load >= size;
+  if (load == 0x8000) return size <= 0x2000;  // 4 KB ROML images too
+  // ROMH needs its reset vector at $FFFC and whole pages through $FFFF.
+  return load >= 0xE000 && !(load & 255) && 0x10000UL - load == size;
 }
 
 // The loader writes whole 256-byte pages from the load address, the last one
@@ -953,37 +940,27 @@ static uint8_t CheckLaunchable(File& file, uint8_t type) {
   return type == ENTRY_TYPE_PRG && IsLoadablePrg(file) ? SUCCESSFUL : INVALID_CONTENT;
 }
 
-static bool RestorePathIfProvided(const char* returnPath) {
+static bool RestorePathIfProvided(char* returnPath) {
   if (returnPath == NULL || returnPath[0] == '\0') {
     return true;
   }
   return dirFunc.NavigateToPath(returnPath);
 }
 
-// Leaves interrupts disabled so cartridge writes can be chained without a gap.
-static bool TransmitFileBytes(File& file, uint32_t byteCount, uint8_t* buf, uint8_t bufSize) {
-  bool readOk = true;
-
-  while (byteCount > 0) {
-    uint8_t want = byteCount > bufSize ? bufSize : (uint8_t)byteCount;
+// SdFat uses millis() to time out a missing data token. Let Timer0 run
+// during every read. Leave interrupts off between NMI bursts. A short
+// read aborts before the last NMI, while the C64 is still in the loader.
+static bool TransmitFileBytes(File& file, uint16_t remaining, uint8_t* buf, uint8_t bufSize) {
+  while (remaining) {
+    const uint8_t want = remaining > bufSize ? bufSize : (uint8_t)remaining;
     interrupts();
-    int readCount = file.read(buf, want);
+    const int count = file.read(buf, want);
     noInterrupts();
-    if (readCount <= 0) {
-      readCount = 0;
-      readOk = false;
-    }
-
-    for (int i = 0; i < readCount; i++) {
-      cartInterface.TransmitByteFast(buf[i]);
-    }
-    for (uint8_t i = readCount; i < want; i++) {
-      cartInterface.TransmitByteFast(0x00);
-    }
-    byteCount -= want;
+    if (count != want) return false;
+    for (uint8_t i = 0; i < want; ++i) cartInterface.TransmitByteFast(buf[i]);
+    remaining -= want;
   }
-
-  return readOk;
+  return true;
 }
 
 static void TransmitMemoryBytes(const uint8_t* data, uint16_t byteCount) {
@@ -1004,7 +981,7 @@ static void TransmitZeroBytes(uint32_t byteCount) {
 
 // Uses already-open workingFile (set by caller).  Mirrors LoadAndLaunchOpenedFile
 // for PRGs: caller opens by dirIdx, then calls this for the two-file transfer.
-void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
+void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
   const uint16_t KOA_LOAD_ADDR = 0x2000;
   const uint16_t KOA_PAYLOAD_SIZE = 10001;
   const uint16_t KOA_PLUGIN_ADDR = 0xC000;
@@ -1093,7 +1070,10 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
   SendHeader(KOA_PLUGIN_ADDR, KOA_LOAD_ADDR, transferLength, TYPE_STANDARD_PRG);
   SendLoaderStub();
 
-  bool mediaReadOk = TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE);
+  if (!TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE)) {
+    AbortLaunch();
+    return;
+  }
   TransmitZeroBytes(KOA_GAP_SIZE);
   TransmitMemoryBytes(pluginPayload, pluginPayloadSize);
   TransmitZeroBytes((uint8_t)-transferLength);  // the rest of the last page
@@ -1104,15 +1084,12 @@ void CartApi::HandleKoalaInvokeFromOpenFile(const char* returnPath) {
   cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_LAUNCH_DONE);
 
-  if (!mediaReadOk) {
-    LOGE(SYS, "KOA read short");
-  }
   LOGI(SYS, "KOA launched");
 }
 
 // Open media file by SFN path from the current CWD (already set to parent dir
 // by HandleInvokeWithName), then run the two-file KOA transfer.
-void CartApi::HandleKoalaInvoke(char* mediaPath, const char* returnPath) {
+void CartApi::HandleKoalaInvoke(const char* mediaPath, char* returnPath) {
   if (workingFile && workingFile.isOpen()) workingFile.close();
   workingFile = sd.open(mediaPath, FILE_READ);
   if (!workingFile) {
@@ -1125,16 +1102,15 @@ void CartApi::HandleKoalaInvoke(char* mediaPath, const char* returnPath) {
 }
 
 void CartApi::HandleInvokeWithName() {
-  GetArgumentsDynamic(1);
+  if (!GetArgumentsDynamic(1)) return;
   unsigned int fileNameLength = Arguments[1];
   char * fileName = (char *) &Arguments[2];
   // Reuse NI-buffer tail (bytes 130-193) instead of a local array; ni[130+] is
   // beyond the args overlap (ni[0..129]) and is never touched by IO2/NI
   // streaming during command dispatch. Sequential use only.
-  char* savedPath = reinterpret_cast<char*>(sharedBuf.ni + 130);
+  char* savedPath = pathScratch;
 
-  // NUL-terminate the received filename (GetArgumentsDynamic does not do this).
-  Arguments[2 + fileNameLength] = '\0';
+  if (!fileNameLength) { HandleResponse(INVALID_ARGUMENT, 0); return; }
   LOGIV(SYS, "invoke %s", fileName);
 
   // The menu's directory. A plugin is opened from its own directory, then the
@@ -1150,7 +1126,7 @@ void CartApi::HandleInvokeWithName() {
   // the basename reliably (absolute LFN paths are flaky in SdFat 2.x).
   const char* openName = fileName;
   if (fileName[0] == '/') {
-    const char* lastSlash = strrchr(fileName, '/');
+    char* lastSlash = strrchr(fileName, '/');
     if (lastSlash == NULL || lastSlash[1] == '\0') {
       HandleResponse(INVALID_ARGUMENT, 0);
       return;
@@ -1160,15 +1136,12 @@ void CartApi::HandleInvokeWithName() {
 
     if (lastSlash == fileName) {
       // Parent is root "/"
-      if (strcmp(savedPath, "/") != 0 && !dirFunc.NavigateToPath("/")) {
-        HandleResponse(DIR_NOT_FOUND, 0);
-        return;
-      }
+      if (strcmp(savedPath, "/") != 0) dirFunc.ToRoot();
     } else {
       // Temporarily NUL-terminate to get parent path, then restore
-      *const_cast<char*>(lastSlash) = '\0';
+      *lastSlash = '\0';
       bool navOk = dirFunc.NavigateToPath(fileName);
-      *const_cast<char*>(lastSlash) = '/';
+      *lastSlash = '/';
       if (!navOk) {
         dirFunc.NavigateToPath(savedPath);  // failure leaves the CWD at root
         HandleResponse(expectPluginSession ? PLUGIN_NOT_FOUND : DIR_NOT_FOUND, 0);
@@ -1184,7 +1157,7 @@ void CartApi::HandleInvokeWithName() {
   // (which handles LFN entries) and writes the SFN into sfnBuf.
   // sfnBuf needs at most 13 bytes (8.3 + null) — 16 for safety.
   uint8_t nameLen = strlen(openName);
-  if (!dirFunc.FindFileSFN(openName, nameLen, s_sfnBuf, sizeof(s_sfnBuf))) {
+  if (!dirFunc.FindFileSFN(openName, nameLen, s_sfnBuf, 16, expectPluginSession)) {
     // Restore user CWD before erroring so menu state stays consistent.
     dirFunc.NavigateToPath(savedPath);
     HandleResponse(expectPluginSession ? PLUGIN_NOT_FOUND : FILE_NOT_FOUND, 0);
@@ -1193,7 +1166,7 @@ void CartApi::HandleInvokeWithName() {
   openName = s_sfnBuf;
 
   if (isKoa) {
-    HandleKoalaInvoke((char*)openName, savedPath);
+    HandleKoalaInvoke(openName, savedPath);
     return;
   }
 
@@ -1220,7 +1193,7 @@ void CartApi::HandleInvokeWithName() {
 }
 
 void CartApi::HandleInvokeWithIndex() {
-  GetArgumentsStatic(3);
+  if (!GetArgumentsStatic(3)) return;
 
   const uint8_t pageIndex = Arguments[0];
   const uint8_t rowIndex = Arguments[1];
@@ -1228,9 +1201,7 @@ void CartApi::HandleInvokeWithIndex() {
   (void)flags;
   LOGIV(SYS, "invoke pg=%u row=%u", pageIndex, rowIndex);
 
-  if (rowIndex >= 21 ||
-      s_pageEntryPage != pageIndex ||
-      rowIndex >= s_pageEntryCount) {
+  if (!CachedRow(pageIndex, rowIndex)) {
     HandleResponse(INVALID_ARGUMENT, 0);
     return;
   }
@@ -1241,9 +1212,9 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
-  char selectedName[32];
+  char* selectedName = (char*)&Arguments[3];
   uint8_t selectedType = ENTRY_TYPE_FILE;
-  if (!dirFunc.GetEntryByDirIdx(dirIdx, selectedName, sizeof(selectedName), &selectedType) ||
+  if (!dirFunc.GetEntryByDirIdx(dirIdx, selectedName, 32, &selectedType) ||
       selectedType == ENTRY_TYPE_DIR) {
     HandleResponse(FILE_NOT_FOUND, 0);
     return;
@@ -1291,9 +1262,10 @@ extern "C" void __vector_io2_stream(void) __attribute__((signal, used, externall
 void __vector_io2_stream(void) {
     lastStreamRequestTime = millis();
 
+    const volatile auto& stream = sharedBuf.io2;
     SetStreamNext((usedBuffer == 0)
-        ? sharedBuf.io2.stream1[streamBufferIndex]
-        : sharedBuf.io2.stream2[streamBufferIndex]);
+        ? stream.stream1[streamBufferIndex]
+        : stream.stream2[streamBufferIndex]);
 
     streamBufferIndex++;
     if (streamBufferIndex == DOUBLE_BUFFER_SIZE) {
@@ -1329,7 +1301,7 @@ void CartApi::HandleStream() {
   // IO2 stream uses sharedBuf.io2.{stream1,stream2} directly; the buffers
   // are never active at the same time as NI streaming.
 
-  GetArgumentsStatic(3);
+  if (!GetArgumentsStatic(3)) return;
   // Arguments[0] (initial delay) and [1] (byte count) are consumed by protocol
   // but not used by this implementation.
   const uint8_t padValue = Arguments[2];
@@ -1373,7 +1345,7 @@ out:
 
 void CartApi::HandleReadNextChunk() {
   uint8_t fileBuffer[BUFFER_SIZE];   // BUFFER_SIZE = 16
-  GetArgumentsStatic(1);
+  if (!GetArgumentsStatic(1)) return;
   uint8_t numPages = Arguments[0];
   uint32_t totalBytes = (uint32_t)numPages * 256;
 
@@ -1429,7 +1401,7 @@ void CartApi::HandleNonInterruptedStream() {
   // (C64 decompression budget is ~12 ms / block; SD refill is ~5-10 ms).
   // The FIRST byte after PROT_NIStream needs a longer budget: the C64 plugin
   // (e.g. CvdPlayer) takes ~40 ms (DELAYFRAMES + IRQ vector setup + raster
-  // wait at $241) before its first JSR NMI_000 fires the very first IO2
+  // wait at line 248) before its first JSR NMI_000 fires the very first IO2
   // strobe. Without an extended first-byte budget the AVR times out and
   // DisableCartridge()s before the C64 even starts streaming, causing the
   // plugin to read RAM garbage and hang on a grey screen.
@@ -1437,8 +1409,7 @@ void CartApi::HandleNonInterruptedStream() {
   const uint8_t  IO2_FIRST_BYTE_RETRIES = 6;        // 6 × ~35 ms ≈ 210 ms
   
   LOG_NI_START();
-  GetArgumentsStatic(1);
-  if (!m_argsOk) {
+  if (!GetArgumentsStatic(1)) {
     LOG_NI_EXIT("args-timeout");
     return;
   }
@@ -1573,44 +1544,31 @@ int16_t CartApi::GetByte() {
   return cartInterface.Read();
 }
 
-// Argument length is known beforehand. Sets m_argsOk = false on timeout.
-void CartApi::GetArgumentsStatic(int16_t argumentsLength) {
-  m_argsOk = true;
-  for (int16_t i = 0; i < argumentsLength; i++) {
-    int16_t value = AwaitByte(ARGS_TIMEOUT_MS);
-    if (value >= 0) {
-      Arguments[i] = value;
-    } else {
-      // Timeout: zero-fill remaining args and flag error
-      for (; i < argumentsLength; i++) Arguments[i] = 0;
-      m_argsOk = false;
-      return;
-    }
+// No handler may act on a partial command. The dispatcher drops the session
+// on failure, before a stale filename, page or write buffer can be used.
+bool CartApi::GetArgumentsStatic(uint8_t count) {
+  for (uint8_t i = 0; i < count; ++i) {
+    const int16_t value = AwaitByte(ARGS_TIMEOUT_MS);
+    if (value < 0) return m_argsOk = false;
+    Arguments[i] = value;
   }
+  return true;
 }
 
-// Initial N argument count is known. Remaining length is sent in-band.
-// Sets m_argsOk = false on timeout at any stage.
-void CartApi::GetArgumentsDynamic(int16_t argumentsLength) {
-  GetArgumentsStatic(argumentsLength);
-  if (!m_argsOk) return;
-
-  int16_t dynamicLength = AwaitByte(ARGS_TIMEOUT_MS);
-  if (dynamicLength == -1 || dynamicLength > (MAX_ARGUMENTS_LENGTH - 1)) {
-    m_argsOk = false;
-    return;
+// Zero or one fixed argument followed by the length and the filename.
+// args[] also has room for the trailing NUL at the maximum legal length.
+bool CartApi::GetArgumentsDynamic(uint8_t fixed) {
+  if (!GetArgumentsStatic(fixed + 1)) return false;
+  const uint8_t length = Arguments[fixed];
+  if (length >= MAX_ARGUMENTS_LENGTH) return m_argsOk = false;
+  char* name = (char*)&Arguments[fixed + 1];
+  for (uint8_t i = 0; i < length; ++i) {
+    const int16_t value = AwaitByte(ARGS_TIMEOUT_MS);
+    if (value <= 0) return m_argsOk = false;
+    name[i] = value;
   }
-
-  Arguments[argumentsLength] = dynamicLength;
-
-  for (int16_t i = 1; i <= dynamicLength; i++) {
-    int16_t value = AwaitByte(ARGS_TIMEOUT_MS);
-    if (value == -1) {
-      m_argsOk = false;
-      return;
-    }
-    Arguments[i + argumentsLength] = value;
-  }
+  name[length] = 0;
+  return true;
 }
 
 
@@ -1648,7 +1606,8 @@ void CartApi::HandleApi() {
           case COMMAND_SEEK_FILE : HandleSeekFile(); break;
           case COMMAND_LONG_SEEK_FILE : HandleLongSeekFile(); break;
           case COMMAND_GET_INFO_FOR_FILE : HandleGetInfoForFile(); break;
-          case COMMAND_GET_PATH : HandleGetPath(); break;
+          case COMMAND_GET_PATH : HandleGetPath(false); break;
+          case COMMAND_GET_MEDIA_PATH : HandleGetPath(true); break;
           case COMMAND_GET_MEMORY_STATUS : HandleGetMemoryStatus(); break;
           case COMMAND_READ_DIR : HandleReadDirectory(); break;
           case COMMAND_CHANGE_DIR : HandleChangeDirectory(); break;
@@ -1727,7 +1686,7 @@ void CartApi::TransferMenu() {
   // The menu opens where it was left, in the directory of the last launch.
   // Reopen() walks there from the root, so a directory that is gone opens the
   // root, as does a card that recoverSD() has initialized again.
-  dirFunc.Reopen();
+  dirFunc.Reopen(pathScratch);
   LOGIV(SYS, "menu in %s ram=%u", dirFunc.currentPath, FreeAvrSram());
 
   uint8_t error = OpenMenuFromSdRoot(workingFile);
@@ -1740,7 +1699,7 @@ void CartApi::TransferMenu() {
       LOGI(SYS, "menu listening");
       return;
     }
-    // The C64 is already running a menu with holes in it: replace it.
+    // The C64 is held in reset after the failed transfer.
     LOGEV(SD, "Menu read err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
     error = BOOT_ERR_READ;
   }
@@ -1766,27 +1725,15 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
   if (bootError == BOOT_ERR_NO_MENU || bootError == BOOT_ERR_BAD_MENU) {
     patch[1] = patch[2] = 0;  // the card is fine; an old SdFat code would mislead
   }
-  bool readOk = true;
-  auto byteAt = [&](uint16_t i) -> uint8_t {
-    if (bootError) {
-      const uint16_t at = i - BOOT_ERROR_PATCH_OFFSET;
-      return at < sizeof(patch) ? patch[at] : pgm_read_byte(bootErrorData + i);
-    }
-    const int value = workingFile.read();
-    if (value < 0) {
-      readOk = false;
-      return 0;
-    }
-    return (uint8_t)value;
-  };
+  // The menu load address was already checked by OpenMenuFromSdRoot().
+  if (!bootError && !workingFile.seek(2)) return false;
+  const uint16_t load = bootError ? pgm_read_word(bootErrorData) : 0x0801;
 
   cartInterface.EnableCartridge();
   cartInterface.ResetC64();
 
   delay(300);
 
-  const uint8_t low = byteAt(0);
-  const uint16_t load = low | (byteAt(1) << 8);
   const uint16_t transferLength = length - 2;
   SendHeader(load, load, transferLength, TYPE_MENU);
   cartInterface.ResetIndex();
@@ -1794,22 +1741,34 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
 
   LOG_TRACE(TRACE_MENU_BURST);
   noInterrupts();
-  for (uint16_t i = 2; i < length; i++) {
-    cartInterface.TransmitByteFast(byteAt(i));
+  if (bootError) {
+    for (uint16_t i = 2; i < length; ++i) {
+      const uint16_t at = i - BOOT_ERROR_PATCH_OFFSET;
+      cartInterface.TransmitByteFast(at < sizeof(patch) ? patch[at] : pgm_read_byte(bootErrorData + i));
+    }
+  } else if (!TransmitFileBytes(workingFile, transferLength, sharedBuf.ni, 128)) {
+    cartInterface.ResetLow();
+    interrupts();
+    return false;
   }
-  // Zero-fill the last page.
-  for (uint8_t pad = (uint8_t)-transferLength; pad != 0; pad--) {
-    cartInterface.TransmitByteFast(0x00);
-  }
+  TransmitZeroBytes((uint8_t)-transferLength);
   interrupts();
 
   delayMicroseconds(30);
   cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_MENU_DONE);
-  LOGIV(SYS, "image %u B read=%u", length, readOk);
-  return readOk;
+  LOGIV(SYS, "image %u B", length);
+  return true;
 }
 
+
+// Hold RESET before hiding ROML: a partial PRG/CRT/KOA must never run.
+void CartApi::AbortLaunch() {
+  cartInterface.ResetLow();
+  interrupts();
+  workingFile.close();
+  TransferBootError(BOOT_ERR_READ);
+}
 
 // Sends workingFile, opened and accepted by CheckLaunchable(), through the
 // ROML loader: the C64 is reset into it, takes the header and the launcher,
@@ -1823,11 +1782,13 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
 
   const bool crt = entryType == ENTRY_TYPE_CRT;
   const uint8_t dataAt = crt ? 80 : 2;
-  workingFile.seek(crt ? 76 : 0);
-  workingFile.read(buf, 2);
+  if (!workingFile.seek(crt ? 76 : 0) || workingFile.read(buf, 2) != 2 || !workingFile.seek(dataAt)) {
+    AbortLaunch();
+    return;
+  }
   const uint16_t load = crt ? (buf[0] << 8) | buf[1] : buf[0] | (buf[1] << 8);
   const uint16_t length = workingFile.size() - dataAt;
-  workingFile.seek(dataAt);
+  (void)selectedFileName;  // only used by logging builds
   LOG_LOAD_LAUNCH(selectedFileName, length + dataAt);
   LOGIV(SYS, "launch %s %u B", selectedFileName, length + dataAt);
 
@@ -1840,7 +1801,10 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
   noInterrupts();
   SendHeader(load, load, length, crt ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG);
   SendLoaderStub();
-  const bool readOk = TransmitFileBytes(workingFile, length, buf, BUF_SIZE);
+  if (!TransmitFileBytes(workingFile, length, buf, BUF_SIZE)) {
+    AbortLaunch();
+    return;
+  }
   TransmitZeroBytes((uint8_t)-length);  // the rest of the last page
   interrupts();
 
@@ -1851,10 +1815,6 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
   cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_LAUNCH_DONE);
   workingFile.close();
-
-  if (!readOk) {
-    LOGE(SYS, "PRG read short");
-  }
 
   // Standard PRG/CRT/IRQ launch is final from the menu's point of view:
   // do not rebuild directory state or navigate back into a large folder here.

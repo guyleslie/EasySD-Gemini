@@ -4,7 +4,7 @@
 //     unreliable, so NavigateToPath() walks segment by segment from root.
 //   - After any sd.chdir(), call ResyncDirFromCwd() to keep m_dirFile in sync.
 //   - currentPath is a UI mirror only — the firmware CWD is the source of truth.
-//   - GoBack/ChangeDirectory roll back path + depth on failure.
+//   - A failed path walk falls back to root. A failed chdir keeps the previous path.
 #include <SdFat.h>
 #include "EasySD.h"
 #include "Arduino.h"
@@ -140,85 +140,34 @@ void DirFunction::ToRoot() {
   LOGI(DIR, "Changed to ROOT");
 }
 
-// GoBack: navigate to parent of currentPath by walking from root.
-// Uses a file-scope static scratch buffer (s_goBackBuf) instead of stack
-// locals — the call chain GoBack → NavigateToPath → ChangeDirectory → SdFat
-// openCwd was peaking at ~350+ bytes against the ATmega328's ~470-byte free
-// SRAM, corrupting .bss and producing the C64 grey-screen symptom on 2-deep
-// back-navigation (e.g. /MUSIC/2SID → /MUSIC).
-//
-// No rollback: if NavigateToPath fails partway it leaves Arduino at root.
-// The C64 reports CD ERROR; user re-navigates. Avoids a second 64-byte path
-// copy that would re-introduce the stack pressure we are trying to remove.
-static char s_goBackBuf[64];
-
-bool DirFunction::GoBack() {
-  if (pathDepth == 0) {
-    return false;
-  }
-
-  // Build parent path in static scratch (no stack-local 64B buffer).
-  strncpy(s_goBackBuf, currentPath, sizeof(s_goBackBuf) - 1);
-  s_goBackBuf[sizeof(s_goBackBuf) - 1] = '\0';
-
-  int len = strlen(s_goBackBuf);
-  if (len <= 1) {
-    ToRoot();
-    return true;
-  }
-
-  // Strip trailing slash, then last path component.
-  if (s_goBackBuf[len-1] == '/') { s_goBackBuf[len-1] = '\0'; len--; }
-  for (int i = len - 1; i >= 0; i--) {
-    if (s_goBackBuf[i] == '/') {
-      if (i == 0) {
-        s_goBackBuf[1] = '\0';
-        break;
-      }
-      s_goBackBuf[i] = '\0';
-      break;
-    }
-  }
-
-  LOGIV(DIR, "GoBack %s", s_goBackBuf);
-
-  if (!NavigateToPath(s_goBackBuf)) {
-    LOGE(DIR, "GoBack parent nav FAIL");
-    return false;
-  }
-
-  return true;
+// The API lends us 64 bytes of its inactive transfer buffer. NavigateToPath
+// starts by clearing currentPath, so it must walk a separate copy.
+bool DirFunction::GoBack(char* scratch) {
+  if (!pathDepth) return false;
+  strcpy(scratch, currentPath);
+  char* slash = strrchr(scratch, '/');
+  if (!slash) return false;
+  slash[slash == scratch ? 1 : 0] = 0;
+  LOGIV(DIR, "GoBack %s", scratch);
+  return NavigateToPath(scratch);
 }
 
-// Reopen: walk to currentPath again from the root, through the same static
-// scratch (NavigateToPath writes into its argument). A directory that can no
-// longer be entered leaves the root.
-bool DirFunction::Reopen() {
-  strncpy(s_goBackBuf, currentPath, sizeof(s_goBackBuf) - 1);
-  s_goBackBuf[sizeof(s_goBackBuf) - 1] = '\0';
-  return NavigateToPath(s_goBackBuf);
+bool DirFunction::Reopen(char* scratch) {
+  strcpy(scratch, currentPath);
+  return NavigateToPath(scratch);
 }
 
-bool DirFunction::ChangeDirectory(char * directory) {
+bool DirFunction::ChangeDirectory(const char* directory) {
   if (!directory || directory[0] == '\0') {
     return false;
   }
 
-  if (strlen(currentPath) + strlen(directory) + 2 > sizeof(currentPath)) {
+  const size_t pathLen = strlen(currentPath);
+  const bool separator = pathLen && currentPath[pathLen - 1] != '/';
+  if (pathLen + separator + strlen(directory) >= sizeof(currentPath)) {
     LOGE(DIR, "ChangeDirectory: path OVERFLOW");
     return false;
   }
-
-  // Save current path for rollback
-  char savedPath[64];
-  strcpy(savedPath, currentPath);
-  uint8_t savedDepth = pathDepth;
-
-  // Build new absolute path
-  if (currentPath[strlen(currentPath)-1] != '/') {
-    strcat(currentPath, "/");
-  }
-  strcat(currentPath, directory);
 
   // Use basename-relative chdir.  SdFat 2.x absolute LFN paths are unreliable
   // and even relative LFN names with spaces/lowercase can fail intermittently;
@@ -233,19 +182,18 @@ bool DirFunction::ChangeDirectory(char * directory) {
   }
   if (!chdirOk) {
     LOGEV(DIR, "chdir FAIL %s", directory);
-    strcpy(currentPath, savedPath);
-    pathDepth = savedDepth;
-    InSubDir = (pathDepth > 0) ? 1 : 0;
     return false;
   }
   if (!ResyncDirFromCwd()) {
+    // The volume has already changed. Keep the path and the iterator together.
     LOGE(DIR, "ChangeDirectory ResyncDirFromCwd FAIL");
-    strcpy(currentPath, savedPath);
-    pathDepth = savedDepth;
-    InSubDir = (pathDepth > 0) ? 1 : 0;
+    ToRoot();
     return false;
   }
 
+  // Commit only after success, without a 64-byte stack copy on every chdir.
+  if (separator) currentPath[pathLen] = '/';
+  strcpy(currentPath + pathLen + separator, directory);
   // Success - update depth and count entries in one scan
   InSubDir = 1;
   pathDepth++;
@@ -347,14 +295,14 @@ void DirFunction::Rewind() {
   IsFinished = 0;
 }
 
-bool DirFunction::ChangeDirectoryBasename(const char* basename) {
+bool DirFunction::ChangeDirectoryBasename(const char* basename, char* scratch) {
   if (!basename || basename[0] == '\0') {
     return false;
   }
 
   // Special case: ".." means go back
   if (strcmp(basename, "..") == 0) {
-    return GoBack();
+    return GoBack(scratch);
   }
 
   // Validate basename doesn't contain path separators
@@ -363,71 +311,7 @@ bool DirFunction::ChangeDirectoryBasename(const char* basename) {
   }
 
   // Use existing ChangeDirectory method
-  return ChangeDirectory((char*)basename);
-}
-
-bool DirFunction::FindDirectoryNameByVisibleIndex(uint16_t visibleIndex,
-                                                   char* outName,
-                                                   size_t outSize) {
-  if (!outName || outSize < 13) {
-    LOGE(DIR, "CDVI: bad scratch");
-    return false;
-  }
-
-  // ".." always occupies sorted position 0 when inside a subdirectory.
-  if (InSubDir && visibleIndex == 0) {
-    strncpy(outName, "..", outSize - 1);
-    outName[outSize - 1] = '\0';
-    return true;
-  }
-
-  // Adjust for the ".." slot: directories start at position 0 when at root,
-  // or position 1 when in a subdirectory (position 0 = "..").
-  const uint16_t dirSortIndex = InSubDir ? visibleIndex - 1 : visibleIndex;
-
-  // Scan-based sorted lookup — mirrors HandleReadDirectory sort logic.
-  // Find the dirSortIndex-th directory in case-insensitive A-Z order.
-  char lastFoundName[32];
-  char bestName[32];
-  lastFoundName[0] = '\0';
-
-  for (uint16_t i = 0; i <= dirSortIndex; i++) {
-    bool found = false;
-    bestName[0] = '\0';
-
-    Rewind();
-    while (Iterate()) {
-      if (!IsDirectory) continue;
-      // Skip ".." — handled separately above.
-      if (currentFileName[0] == '.' &&
-          currentFileName[1] == '.' &&
-          currentFileName[2] == '\0') continue;
-
-      // Accept if name > watermark and is a new best (smallest candidate).
-      if (strcasecmp(currentFileName, lastFoundName) > 0) {
-        if (!found || strcasecmp(currentFileName, bestName) < 0) {
-          strncpy(bestName, currentFileName, 31);
-          bestName[31] = '\0';
-          found = true;
-        }
-      }
-    }
-
-    if (!found) {
-      LOGEV(DIR, "CDVI miss vis=%u", visibleIndex);
-      Rewind();
-      return false;
-    }
-
-    strncpy(lastFoundName, bestName, 31);
-    lastFoundName[31] = '\0';
-  }
-
-  strncpy(outName, lastFoundName, outSize - 1);
-  outName[outSize - 1] = '\0';
-  LOGIV(DIR, "CDVI %s", outName);
-  Rewind();
-  return true;
+  return ChangeDirectory(basename);
 }
 
 const char* DirFunction::GetCurrentPath() const {
@@ -477,8 +361,8 @@ void DirFunction::CloseDirHandle() {
 }
 
 bool DirFunction::FindFileSFN(const char* prefix, uint8_t len,
-                              char* outSFN, size_t outSize) {
-  return FindEntrySFN(prefix, len, outSFN, outSize, false);
+                              char* outSFN, size_t outSize, bool includeHidden) {
+  return FindEntrySFN(prefix, len, outSFN, outSize, false, includeHidden);
 }
 
 bool DirFunction::FindDirSFN(const char* prefix, uint8_t len,
@@ -487,15 +371,16 @@ bool DirFunction::FindDirSFN(const char* prefix, uint8_t len,
 }
 
 bool DirFunction::FindEntrySFN(const char* prefix, uint8_t len,
-                               char* outSFN, size_t outSize, bool wantDir) {
-  char lfnBuf[64];
+                               char* outSFN, size_t outSize, bool wantDir, bool includeHidden) {
+  char lfnBuf[65];  // one byte beyond the 63-byte path limit to reject longer matches
+  if (!len || len > 63) return false;
   m_dirFile.rewind();
   File f;
   while (f.openNext(&m_dirFile)) {
-    if (f.isHidden() || (bool)f.isDir() != wantDir) { f.close(); continue; }
+    if ((!includeHidden && f.isHidden()) || (bool)f.isDir() != wantDir) { f.close(); continue; }
     CaptureFileNamePreview(f, lfnBuf, sizeof(lfnBuf));
     size_t n = strlen(lfnBuf);
-    if (n >= len && PrefixMatchesCaseInsensitive(lfnBuf, prefix, len)) {
+    if (n == len && PrefixMatchesCaseInsensitive(lfnBuf, prefix, len)) {
       f.getSFN(outSFN, outSize);
       f.close();
       return true;

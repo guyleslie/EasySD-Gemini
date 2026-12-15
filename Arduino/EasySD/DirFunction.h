@@ -17,7 +17,7 @@ class DirFunction {
     File m_dirFile;
     bool ResyncDirFromCwd();
     void CountEntries();
-    bool FindEntrySFN(const char* prefix, uint8_t len, char* outSFN, size_t outSize, bool wantDir);
+    bool FindEntrySFN(const char* prefix, uint8_t len, char* outSFN, size_t outSize, bool wantDir, bool includeHidden = false);
 
   public:
     char currentPath[64];
@@ -29,16 +29,15 @@ class DirFunction {
     void ReInit(void);
     // Enter currentPath again from the root: proves it still exists and
     // recounts it. Falls back to the root.
-    bool Reopen(void);
+    bool Reopen(char* scratch);  // 64 bytes, also for GoBack and ChangeDirectoryBasename
     void ToRoot();
-    bool GoBack();
+    bool GoBack(char* scratch);
     void Rewind();
-    bool ChangeDirectory(char* directory);
+    bool ChangeDirectory(const char* directory);
     unsigned int GetCount();
     int Iterate();
 
-    bool ChangeDirectoryBasename(const char* basename);
-    bool FindDirectoryNameByVisibleIndex(uint16_t visibleIndex, char* outName, size_t outSize);
+    bool ChangeDirectoryBasename(const char* basename, char* scratch);
     // Walks segment-by-segment from root. May modify absPath in place
     // (null-overwrites slashes during iteration); caller's buffer must be
     // mutable.  No internal copy — saves 64 bytes of stack per call.
@@ -51,10 +50,10 @@ class DirFunction {
     // SdFat 2.x sd.open()/sd.chdir() can fail for LFN names with spaces or
     // lowercase even when the entry exists; the SFN form (e.g. PICBRA~1.KOA,
     // KOALAP~1) opens reliably for the same on-disk entry. Iterates CWD via
-    // openNext (which reads LFN entries correctly), case-insensitive prefix-
-    // matches the LFN, then writes the SFN into outSFN.
+    // openNext (which reads LFN entries correctly), matches the entire LFN ignoring
+    // ASCII case, then writes the SFN into outSFN.
     // SFN max is 12 chars + NUL — outSize 16 is plenty.
-    bool FindFileSFN(const char* prefix, uint8_t len, char* outSFN, size_t outSize);
+    bool FindFileSFN(const char* prefix, uint8_t len, char* outSFN, size_t outSize, bool includeHidden = false);
     bool FindDirSFN(const char* prefix, uint8_t len, char* outSFN, size_t outSize);
 
     // Open a directory entry by its FAT directory-entry index and retrieve its

@@ -28,6 +28,7 @@
 #define PLUGIN_NOT_FOUND      0x12  // /PLUGINS/<EXT>PLUGIN.PRG (or the folder) missing
 #define PLUGIN_DAMAGED        0x13  // plugin has the wrong load address or size
 #define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML or Ultimax CHIP
+#define PATH_TOO_LONG         0x15
 #define SUCCESSFUL            0x80
 
 // ============================================================================
@@ -66,6 +67,7 @@
 #define COMMAND_END_TALKING         30
 #define COMMAND_EXIT_TO_MENU        31
 #define COMMAND_CHANGE_DIR_INDEX    33  // menu-only: change directory by visible entry index
+#define COMMAND_GET_MEDIA_PATH      35  // page + row -> full media path
 #define COMMAND_GET_MEMORY_STATUS   34  // menu-only: bottom status memory summary
 
 // ============================================================================
@@ -108,8 +110,8 @@ class CartApi {
 
   int16_t GetByte();
   int16_t AwaitByte(uint16_t timeoutMs);
-  void GetArgumentsDynamic(int16_t argumentsLength);
-  void GetArgumentsStatic(int16_t argumentsLength);
+  bool GetArgumentsDynamic(uint8_t count);
+  bool GetArgumentsStatic(uint8_t count);
 
   void HandleReadFile();
   void HandleOpenFile();
@@ -119,7 +121,7 @@ class CartApi {
   void HandleSeekFile();
   void HandleLongSeekFile();
   void HandleGetInfoForFile();
-  void HandleGetPath();
+  void HandleGetPath(bool media);
   void HandleGetMemoryStatus();
   void HandleReadDirectory();
   void HandleChangeDirectory();
@@ -129,12 +131,13 @@ class CartApi {
   void HandleEndTalking();
   void HandleInvokeWithName();
   void HandleInvokeWithIndex();
-  void HandleKoalaInvokeFromOpenFile(const char* returnPath);
-  void HandleKoalaInvoke(char* mediaPath, const char* returnPath);
+  void HandleKoalaInvokeFromOpenFile(char* returnPath);
+  void HandleKoalaInvoke(const char* mediaPath, char* returnPath);
   void HandleStream();
   void HandleNonInterruptedStream();
   void HandleReadNextChunk();
 
+  void AbortLaunch();
   bool SendMenuImage(uint8_t bootError);
 
  public:

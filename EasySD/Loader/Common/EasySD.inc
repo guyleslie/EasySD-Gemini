@@ -27,6 +27,8 @@ COMMAND_EXIT_TO_MENU  	  = 31
 COMMAND_CHANGE_DIR_INDEX  = 33   ; Menu-only directory change by page + row index
 COMMAND_GET_MEMORY_STATUS = 34   ; Menu-only bottom status memory summary
 
+COMMAND_GET_MEDIA_PATH    = 35   ; page + row -> full media path
+
 ; Error codes PROT_WaitProcessing returns in A with carry set.
 ; Must match the response codes in Arduino/EasySD/CartApi.h.
 ERR_NOT_INITIALIZED       = $01
@@ -39,12 +41,13 @@ ERR_DIR_NOT_FOUND         = $0B
 ERR_INVALID_CONTENT       = $11
 ERR_PLUGIN_NOT_FOUND      = $12   ; /PLUGINS/<EXT>PLUGIN.PRG or the folder missing
 ERR_PLUGIN_DAMAGED        = $13   ; plugin has the wrong load address or size
+ERR_PATH_TOO_LONG         = $15
 ERR_UNSUPPORTED_CRT       = $14   ; not a single 8 KB ROML or Ultimax CHIP
 
 ; Menu/firmware compatibility. The firmware refuses an EASYSD.PRG whose
 ; signature carries another value (MENU_SIGNATURE in EasySDMenu.s), so bump
 ; it whenever the menu and the firmware must be updated together.
-EASYSD_API_VERSION        = 1
+EASYSD_API_VERSION        = 2
 
 ; Other EasySD constants
 SOURCE_TYPE_SD  	  = 1

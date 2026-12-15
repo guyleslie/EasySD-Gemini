@@ -124,6 +124,7 @@ PROT_SendFileName
 	LDA KERNAL_FILENAME_LENGTH
 	JSR PROT_Send	
 	LDX KERNAL_FILENAME_LENGTH
+	BEQ +				; empty name: no payload, not 256 bytes
 	LDY #$00
 -	
 	LDA (KERNAL_FILENAME_LOW), Y
@@ -131,7 +132,7 @@ PROT_SendFileName
 	INY
 	DEX
 	BNE -
-	RTS
++	RTS
 
 PROT_ProcessFileCommand	.macro
 	JSR PROT_SendFileName	
