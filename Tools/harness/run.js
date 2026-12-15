@@ -5,11 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DECODE } from '@sfotty-pie/sfotty';
 import { Board, flashImage } from './board.js';
+import { StreamTiming, CVD_BLOCK, CVD_RASTER, watchCvdDisplay } from './timing.js';
 import { Card, makeDisk } from './sd.js';
 
 const { values: args } = parseArgs({ options: {
   roms: { type: 'string' }, hex: { type: 'string' }, trace: { type: 'boolean' },
   scenario: { type: 'string', default: 'normal' }, 'drop-nmi': { type: 'string' },
+  'avr-start-ms': { type: 'string' }, 'reset-ms': { type: 'string' }, 'exrom-low': { type: 'boolean' },
+  'dirty-ram': { type: 'boolean' }, 'early-irq': { type: 'boolean' }, 'io2-ns': { type: 'string' },
+  'sd-wait-bytes': { type: 'string' }, 'setup-ns': { type: 'string' },
+  'ram-used': { type: 'string' }, 'expect-trace': { type: 'boolean' },
 }});
 const build = fileURLToPath(new URL('../../EasySD/build/', import.meta.url));
 
@@ -132,7 +137,7 @@ function wav(samples) {
 
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
 const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD' };
-const WAV_SAMPLES = 3000, CVD_BLOCKS = 20, CVD_BLOCK = 400;
+const WAV_SAMPLES = 3000, CVD_BLOCKS = 20;
 // return-dir: a Koala picture with its $6000 load address, and the directory
 // two long names deep that every launch there must come back to.
 const PICTURE = Buffer.concat([Buffer.from([0, 0x60]), noise(10001, 5)]);
@@ -145,6 +150,7 @@ const BOOT_ERRORS = {
   'not-fat': { code: 2, text: 'SD CARD IS NOT FAT32 OR FAT16' },
   'missing-menu': { code: 3, text: 'EASYSD.PRG NOT FOUND' },
   'bad-menu': { code: 4, text: 'EASYSD.PRG IS DAMAGED OR WRONG VERSION' },
+  'read-timeout': { code: 5, text: 'SD CARD READ ERROR' },
   'read-error': { code: 5, text: 'SD CARD READ ERROR' },
 };
 
@@ -164,7 +170,15 @@ function screenText(ram, row, count = 1, mixed = false) {
   return lines.join('\n');
 }
 
-function simulate(scenario) {
+function option(name, max) {
+  if (args[name] === undefined) return undefined;
+  const value = Number(args[name]);
+  if (!args[name].trim() || !Number.isFinite(value) || value < 0 || value > max)
+    throw Error('--' + name + ' requires 0..' + max);
+  return value;
+}
+
+function simulate(scenario, power, expectLoader = false) {
   console.log('EasySD / PAL C64  [' + scenario + ']');
   const flash = flashImage(readFileSync(args.hex || join(build, 'harness/EasySD.ino.hex'), 'utf8'));
   const bootError = BOOT_ERRORS[scenario];
@@ -194,6 +208,7 @@ function simulate(scenario) {
   const damaged = 'FILE IS DAMAGED OR NOT SUPPORTED';
   const refused = [
     [{ name: 'BADPIC.KOA', bytes: Buffer.alloc(500, 1) }, damaged],
+    [{ name: 'BADROM.CRT', bytes: cartridge(4096, 0xe000) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'CLIP.CVD', bytes: Buffer.alloc(800) }, 'PLUGIN DAMAGED: CVDPLUGIN.PRG'],
     // PRGs the RAM launcher cannot load: no data, the last page past $ffff,
@@ -220,10 +235,10 @@ function simulate(scenario) {
   const media = MEDIA[scenario];
   const sound = noise(WAV_SAMPLES, 1);
   const video = noise(CVD_BLOCKS * CVD_BLOCK, 2);
-  const plugins = names => ({ name: 'PLUGINS', files: names.map(name =>
-    ({ name, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
+  // Match mark_sd_system_items_hidden() in the Windows release bundle.
+  const plugins = names => ({ name: 'PLUGINS', hidden: true, files: names.map(name =>
+    ({ name, hidden: true, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
   if (media) {
-    // Directories list first, so the media sit on rows 1 and 2.
     files = [
       plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG']),
       { name: 'SOUND.WAV', bytes: wav(sound) },
@@ -247,18 +262,57 @@ function simulate(scenario) {
     files[21].name = 'THE LONG GAME 01 - MUSIC.PRG';
     files[22].name = 'ZZZ.PRG';
   }
-  const goodDisk = () => makeDisk(menu, files);
+  const banks = [0x8000, 0xa000, 0xd000, 0xe000];
+  if (scenario === 'prg-banks') {
+    files = banks.map(load => ({
+      name: 'RAM' + load.toString(16).toUpperCase() + '.PRG',
+      bytes: prg(load, [0xa9, load >> 8, 0x8d, 0, 0xc1, 0x4c, 5, load >> 8]),
+    }));
+    // A 4 KB ROML CRT, and an 8 KB ROML image saved as a PRG at $8000.
+    files.push({ name: 'ROM4K.CRT', bytes: cartridge(4096) },
+      { name: 'ROM8000.PRG', bytes: prg(0x8000, cartridge().subarray(80)) });
+  }
+  if (scenario === 'empty') files = [];
+  // Root records are written in reverse order. Equal 31-byte previews
+  // must be resolved by FAT index, never by the first matching prefix.
+  const prefix = 'A'.repeat(31);
+  const longWav = 'Z'.repeat(57) + '1.WAV';
+  if (scenario === 'path-limits') {
+    files = [
+      { name: prefix + '1', files: [{ name: 'B'.repeat(26) + '.WAV', bytes: wav(sound) }] },
+      { name: prefix + '2', files: [] },
+      { name: longWav, bytes: wav(sound) },
+      { name: longWav.replace('1.', '2.'), bytes: wav(Buffer.alloc(1000)) },
+      plugins(['WAVPLUGIN.PRG']),
+    ];
+  }
+  const fat32 = scenario === 'fat32';
+  const goodDisk = () => makeDisk(menu, files, { fat32, fragmented: fat32 });
   const disk = {
     'not-fat': () => Buffer.alloc(8192 * 512),  // card answers, no FAT volume
     'missing-menu': () => makeDisk(null, files),
     'bad-menu': () => makeDisk(otherVersion, files),
   }[scenario] || goodDisk;
   const card = new Card(disk());
+  files = files.filter(file => !file.hidden);
+  if (fat32 || scenario === 'wav-digimax') card.waitBytes = read => [0, 31, 127, 511][read % 4];
   card.present = scenario !== 'late-card' && scenario !== 'no-card';
   // EASYSD.PRG starts in cluster 2, the first data sector (see makeDisk).
-  if (scenario === 'read-error') card.failSectors.add(1 + 2 * 32 + 16 + 10);
-  const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']));
+  const dataStart = 1 + 2 * 32 + 16;
+  const interruptedMenu = scenario === 'read-error' || scenario === 'read-timeout';
+  if (scenario === 'read-error') card.failSectors.add(dataStart + 10);
+  if (scenario === 'read-timeout') card.silentSectors.add(dataStart + 10);
+  const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']), power);
   const { ram, cpu } = board.c64;
+  if (power.dirtyRam) {
+    // Reproducible, non-zero power-up contents. Leave both CPUs' I/O
+    // registers alone, including the 6510 port at $00/$01.
+    ram.set(noise(ram.length - 2, 3), 2);
+    board.avr.data.set(noise(2048, 4), 0x100);
+  }
+  board.log('Power on, AVR delay=' + board.avrStart / 16000 + ' ms, reset=' +
+    board.resetUntil / 16000 + ' ms, floating EXROM=' + (power.floatingLow ? 0 : 1) +
+    ', RAM=' + (power.dirtyRam ? 'seeded' : 'zero'));
   const at = addr => cpu.state === DECODE && cpu.PC === addr;
   function checkBasic() {
     assert.equal(board.c64.exrom, false);
@@ -306,9 +360,9 @@ function simulate(scenario) {
   // or 760 us (1) apart, then the ~1.8 ms gap before the next bit.
   function sendByte(value) {
     for (let bit = 0; bit < 8; bit++) {
-      board.c64.io2();
+      board.c64.io2(board.ticks);
       board.run((value >> bit) & 1 ? 0.76 : 0.39);
-      board.c64.io2();
+      board.c64.io2(board.ticks);
       board.run(1.8);
     }
   }
@@ -325,6 +379,24 @@ function simulate(scenario) {
         board.log('PC=$' + pc.toString(16) + ' A=' + cpu.A + ' NMI=' + board.nmi);
     };
   }
+  function startStream(mode, bytes) {
+    const wait = option('sd-wait-bytes', 65535);
+    if (wait !== undefined && !Number.isInteger(wait)) throw Error('Expected whole SPI wait bytes');
+    const before = card.waitBytes;
+    const initial = card.reads;
+    const timing = board.stream = new StreamTiming(mode, bytes, option('setup-ns', 100000));
+    card.waitBytes = read => {
+      const n = wait ?? (mode === 'cvd' ? [0, 31, 511, 1023][(read - initial - 1) % 4] : before(read));
+      board.log('SD read at stream byte ' + timing.count + ', wait bytes=' + n);
+      return n;
+    };
+    return count => {
+      board.stream = null;
+      card.waitBytes = before;
+      assert.ok(card.reads > initial, 'No SD refills during playback');
+      return timing.finish(count) + ', SD reads=' + (card.reads - initial);
+    };
+  }
   // Every NMI transfer, all scenarios: the ROML handler takes its byte off the
   // page lines with an LDA #imm (labels P1-P12). The AVR sets the next byte
   // and pulls /NMI again 60 us after the edge, so a handler held up past that,
@@ -332,20 +404,37 @@ function simulate(scenario) {
   // a handler is owed is the page at the last edge before the CPU took the
   // NMI, which is when it reads the vector at $fffa.
   const loader = symbols('IRQLoader.txt');
-  const takes = new Set(Object.entries(loader).filter(([name]) => /^P\d+$/.test(name)).map(([, addr]) => addr));
+  // P12 is the page register itself. Only P1..P11 are LDA instructions.
+  const takes = new Set(Array.from({ length: 11 }, (_, i) => loader['P' + (i + 1)]));
+  assert.ok(takes.size === 11 && !takes.has(undefined), 'Missing ROML handler symbols');
+  let consumed = 0;
   let operand = -1, owed = -1, edge = 0, latestRead = 0;
+  let cold = true, bootProbe = null, enteredLoader = false;
   const traceFetch = cpu.onFetch;
   cpu.onFetch = pc => {
+    if (cold && pc === 0x8009 && board.c64.exrom) {
+      enteredLoader = true;
+      if (!expectLoader) throw Error('Cold boot entered ROML at $8009 before SEL. Check /EXROM at ' +
+        bootProbe?.ms.toFixed(3) + ' ms');
+    }
     operand = takes.has(pc) && board.c64.exrom ? pc + 1 : -1;
     if (traceFetch) traceFetch(pc);
   };
   const busRead = board.c64.read.bind(board.c64);
   board.c64.read = (addr, options) => {
+    if (addr === 0x8008 && cold && !bootProbe && cpu.RDY && cpu.PC >= 0xe000) {
+      // The KERNAL compares the CBM80 signature backwards.
+      bootProbe = { ms: board.ms, visible: board.c64.exrom };
+      board.log('KERNAL CBM80 check, EXROM=' + (bootProbe.visible ? 0 : 1));
+    }
     if (addr === 0xfffa) {
       owed = board.nmiPage;
       edge = board.nmiCycle;
     } else if (addr === operand && cpu.RDY) {
       operand = -1;
+      if (++consumed !== board.nmi) {
+        throw Error('NMI count mismatch: ' + board.nmi + ' edges, ' + consumed + ' handler reads');
+      }
       const cycles = board.c64.cycle - edge;
       latestRead = Math.max(latestRead, cycles);
       // Late even when the next byte happens to be the same one.
@@ -354,11 +443,26 @@ function simulate(scenario) {
           cycles + ' cycles after its edge, ' + (board.nmiCycle - edge) + ' after the next (NMI ' + board.nmi + ')');
       }
     }
-    return busRead(addr, options);
+    const value = busRead(addr, options);
+    if (addr === 0x80ab && board.stream && cpu.RDY) {
+      if (!board.c64.exrom || (board.c64.bank & 3) !== 3) board.stream.fail('ROML hidden');
+      board.stream.read(board.c64.cycle, board.busTime, board.c64.stalls, value);
+    }
+    return value;
   };
   try {
+    if (expectLoader) {
+      assert.ok(board.run(100, () => enteredLoader), 'Injected low /EXROM did not reach the ROML loader');
+      assert.ok(bootProbe?.visible && board.avr.cycles === 0, 'Expected CBM80 before the first AVR instruction');
+      pass('Injected low /EXROM reproduced KERNAL autostart at $8009 before AVR startup');
+      return 0;
+    }
     // Allow all three SdFat 2 s timeouts and the SEL boot guard without a card.
-    board.run(card.present ? 3000 : 7500);
+    const extra = Math.max(0, (power.avrStartMs ?? 0) - 100, (power.resetMs ?? 0) - 100);
+    board.run((card.present ? 3000 : 7500) + extra);
+    assert.ok(bootProbe && !bootProbe.visible, 'KERNAL did not see RAM at its cold CBM80 check');
+    assert.ok(board.exromDriveMs !== null, 'AVR never drove /EXROM');
+    cold = false;
     assert.equal(board.resets, 0);
     assert.equal(board.nmi, 0);
     checkBasic();
@@ -370,6 +474,22 @@ function simulate(scenario) {
     } else {
       assert.ok(card.reads > 0, 'No SPI block reads');
       pass('Cold boot, SPI reads');
+    }
+    if (scenario === 'cold-boot') {
+      // A stale READY. (or the loader's 38911 banner) cannot prove that
+      // KERNAL keyboard scanning and the cursor IRQ are still running.
+      const pos = ram.readUInt16LE(0xd1) + ram[0xd3];
+      assert.ok(pos >= 0x400 && pos < 0x400 + 1000 && ram[0xcc] === 0, 'No active screen editor');
+      const cell = ram[pos];
+      for (const value of [cell ^ 0x80, cell])
+        assert.ok(board.run(600, () => ram[pos] === value), 'BASIC cursor did not blink');
+      checkBasic();
+      assert.equal(board.resets + board.nmi, 0);
+      if (args['expect-trace'] || board.traces.length) assert.deepEqual(board.traces, [1]);
+      if (power.floatingLow) assert.ok(board.exromDriveMs < bootProbe.ms, 'D2 output enabled after KERNAL probe');
+      pass('READY. and blinking cursor, CBM80 probe at ' + bootProbe.ms.toFixed(3) +
+        ' ms, D2 driven at ' + board.exromDriveMs.toFixed(3) + ' ms');
+      return 0;
     }
     const initAttempts = card.initAttempts;
     if (scenario === 'card-swap') {
@@ -386,25 +506,24 @@ function simulate(scenario) {
     assert.ok(board.run(card.present ? 2500 : 8000, () => at(0x033c)), 'Loader stub timeout');
     if (card.present) assert.ok(card.reads > 0, 'SD retry failed');
     if (scenario === 'card-swap') assert.ok(card.initAttempts > initAttempts, 'Swapped card not re-initialized');
-    // The read error surfaces only while the menu streams: that one goes out first.
-    const image = bootError && scenario !== 'read-error' ? errorScreen : menu;
+    // No jump through $033c until an entire image has been received.
+    const image = bootError ? errorScreen : menu;
     const base = image.readUInt16LE();
-    assert.equal(board.resets, 1);
-    // Ten header bytes, a padded 256-byte launcher, then whole payload pages.
+    assert.equal(board.resets, interruptedMenu ? 2 : 1);
     const pulses = prg => 10 + 256 + Math.ceil((prg.length - 2) / 256) * 256;
     const menuPulses = pulses(image);
-    assert.equal(board.nmi, menuPulses);
+    if (interruptedMenu) {
+      const sent = board.nmi - menuPulses;
+      assert.ok(sent > 10 + 256 && sent < pulses(menu), 'Corrupted menu was allowed to start');
+    } else {
+      assert.equal(board.nmi, menuPulses);
+    }
     if (!bootError) {
       const mismatch = menu.subarray(2).findIndex((byte, i) => byte !== ram[base + i]);
       if (mismatch !== -1) throw Error('Menu RAM mismatch at $' + (base + mismatch).toString(16));
       pass('ROML loader, byte-exact menu transfer');
     }
     if (bootError) {
-      if (scenario === 'read-error') {
-        // The menu with a hole in it is replaced as it starts.
-        assert.ok(board.run(3000, () => board.resets === 2 && at(0x033c)), 'No error screen after the read error');
-        assert.equal(board.nmi, menuPulses + pulses(errorScreen));
-      }
       const line = checkErrorScreen(bootError);
       pass('Error screen ' + Math.round(errorShownMs - selAt) + ' ms after SEL: ' + bootError.text + ' [' + line + ']');
       if (scenario === 'bad-menu') {
@@ -426,6 +545,7 @@ function simulate(scenario) {
       // Put the fault right; SEL must start the menu.
       card.present = true;
       card.failSectors.clear();
+      card.silentSectors.clear();
       if (['not-fat', 'missing-menu', 'bad-menu'].includes(scenario)) card.swap(goodDisk());
       board.press(100);
       assert.ok(board.run(8000, () => at(sym.INPUT_GET)), 'Menu timeout after the fault was fixed');
@@ -440,10 +560,90 @@ function simulate(scenario) {
     const footer = ram.toString('latin1', 0x7c3, 0x7e5).trim();
     assert.match(footer, /^MCU SRAM:\d+B C64 STK: *\d+B FREE$/);
     pass('IO2 handshake, sorted directory, ' + footer);
-    if (board.traces.length) {
+    if (args['expect-trace'] || board.traces.length) {
       // TRACE_BOOT, then TransferMenu: start, burst, done, session open.
       assert.deepEqual(board.traces, [1, 2, 3, 4, 5], 'TRACE markers ' + board.traces.join(','));
       pass('TRACE markers: boot, menu start, burst, done, session');
+    }
+    if (scenario === 'keyboard') {
+      // Physical contacts (VICE C64 keymap). No writes to $0277 or $C6.
+      function tap(column) {
+        board.c64.key = [0, column];
+        board.run(40);
+        board.c64.key = null;
+        board.run(150);
+      }
+      tap(7); // cursor down
+      assert.equal(ram[sym.CURRENTROW], 1, 'SCNKEY did not move to row 2');
+      tap(1); // RETURN
+      assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Keyboard launch timeout');
+      assert.equal(ram[0xc100], 2);
+      pass('CIA1 keyboard scan, DOWN and RETURN launched TEST02.PRG');
+      return board.nmi;
+    }
+    if (scenario === 'prg-read-error') {
+      // TEST01.PRG is last on disk, two sectors. Fail after its load address
+      // and first page have arrived. Its entry point must never execute.
+      card.failSectors.add(dataStart + Math.ceil(menu.length / 512) + 2 * files.length - 1);
+      const nmi = board.nmi;
+      key(13);
+      assert.ok(board.run(3000, () => board.resets === 3 && at(0x033c)), 'No error screen after a PRG read failure');
+      assert.ok(board.nmi - nmi < pulses(files[0].bytes) + pulses(errorScreen));
+      assert.notEqual(ram[0xc100], 1, 'Partial program executed');
+      checkErrorScreen(BOOT_ERRORS['read-error']);
+      card.failSectors.clear();
+      checkSelToMenu('SEL after a PRG read error');
+      return board.nmi;
+    }
+    if (scenario === 'empty') {
+      const { io2 } = board;
+      for (const code of [0x11, 0x91, 0x1d, 0x9d, 13]) {
+        keyWait(code);
+        assert.equal(ram[sym.CURRENTROW], 0);
+        assert.equal(board.io2, io2, 'Action sent for an empty row');
+      }
+      pass('Empty root ignores movement and RETURN');
+      return board.nmi;
+    }
+    if (scenario === 'path-limits') {
+      const path = addr => ram.toString('latin1', addr, addr + 64).split('\0')[0];
+      keyWait(0x11);
+      keyWait(13);
+      assert.equal(path(sym.PATHBUFFER), '/' + prefix + '1');
+      assert.equal(ram[sym.DIRLOAD], 2);
+      keyWait(0x11);
+      keyWait(13);
+      assert.equal(screenText(ram, 24, 1, true).trim(), 'MEDIA PATH LONGER THAN 63 BYTES');
+      assert.equal(ram[sym.CURRENTROW], 1);
+      keyWait(0x91);
+      keyWait(13);
+      checkPage(0);
+      assert.equal(path(sym.PATHBUFFER), '/');
+      for (let i = 0; i < 3; ++i) keyWait(0x11);
+      key(13);
+      const ws = symbols('wavplugin.txt');
+      assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'Long WAV launch timeout');
+      assert.equal(path(ws.MEDIAPATH_BUF), '/' + longWav);
+      key(13);
+      assert.ok(board.run(3500, () => at(ws.PlayRoutine)), 'Long WAV open timeout');
+      const first = board.c64.sid.length;
+      board.run(20);
+      const out = board.c64.sid.slice(first).filter(w => w[1] === 0x18).slice(0, 100);
+      assert.equal(out.length, 100);
+      out.forEach(([, , value], i) => assert.equal(value, sound[i] >> 4, 'Long WAV sample ' + i));
+      pass('Equal previews, parent navigation, 64-byte refusal and exact 63-byte WAV path');
+      return board.nmi;
+    }
+    if (scenario === 'partial-command') {
+      const { resets, nmi } = board;
+      sendByte(24); // INVOKE_WITH_INDEX, missing the row and flags
+      sendByte(0);
+      board.run(600);
+      assert.equal(board.resets, resets, 'Truncated launch started row 0');
+      assert.equal(board.nmi, nmi);
+      assert.equal(board.c64.exrom, false, 'Timed-out session still open');
+      checkSelToMenu('SEL after an interrupted command');
+      return board.nmi;
     }
     if (media) {
       const row = files.findIndex(file => file.name === media);
@@ -453,9 +653,9 @@ function simulate(scenario) {
     // A short SEL from a plugin: TransferMenu() resets the C64 into a fresh
     // menu. Debug firmware: menu start, burst, done, session open.
     function checkSelToMenu(via) {
-      const traces = board.traces.length;
+      const traces = board.traces.length, resets = board.resets;
       board.press(100);
-      assert.ok(board.run(4000, () => at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+      assert.ok(board.run(4000, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
       checkPage(0);
       if (traces) assert.deepEqual(board.traces.slice(traces), [2, 3, 4, 5], 'TRACE markers after ' + via);
       pass(via + ' reloads the menu');
@@ -472,34 +672,38 @@ function simulate(scenario) {
         assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
       }
       key(13);
+      assert.ok(board.run(2000, () => at(ws.SetupInterrupt)), 'No WAV timer setup');
+      const timers = [];
+      board.c64.cia1.onTimerA = () => timers.push(board.c64.cycle);
       assert.ok(board.run(2000, () => at(digimax ? ws.PlayDigimax : ws.PlayRoutine)), 'Playback IRQ never ran');
       // SID mode puts the upper nibble on $D418, DigiMax the whole byte on
       // $DD01. Past the end of the file the firmware pads with $80.
       const log = digimax ? board.c64.portB : board.c64.sid;
       const first = log.length;
-      board.pageDelay = 0;
-      board.run((WAV_SAMPLES + 500) * 90 / 985.248);
+      const count = WAV_SAMPLES + 500;
+      const finish = startStream(digimax ? 'digimax' : 'sid', sound);
+      const start = board.c64.cycle;
+      assert.ok(board.run(500, () => log.length >= first + count), 'Playback stopped after ' + (log.length - first));
+      const timing = finish(count);
+      board.c64.cia1.onTimerA = null;
       const out = log.slice(first).filter(w => digimax || w[1] === 0x18);
-      const expect = i => (i < WAV_SAMPLES ? sound[i] : 0x80) >> (digimax ? 0 : 4);
-      assert.ok(out.length >= WAV_SAMPLES + 400, 'Playback stopped after ' + out.length + ' samples');
-      // Every sample exact. A byte the AVR puts on the page lines after the
-      // C64 has read them shows up as the previous one again: the INT1
-      // handler waited behind the Timer0 interrupt for longer than the gap
-      // between the plugin's /IO2 strobe and its ROML read (15 cycles in SID
-      // mode, 10 in DigiMax mode). pageDelay is the worst such wait seen.
-      out.forEach(([, ...w], i) => {
-        const value = w.at(-1);
-        assert.ok(value === expect(i), 'Sample ' + i + ': $' + value.toString(16) + ', expected $' +
-          expect(i).toString(16) + (value === expect(i - 1) ? ' (late)' : ''));
+      assert.equal(out.length, count, 'DAC sample count');
+      assert.equal(timers.length, count, 'CIA1 Timer A underflows');
+      const gaps = [], latencies = [];
+      out.forEach(([cycle, ...w], i) => {
+        const sample = i < sound.length ? sound[i] : 0x80;
+        assert.equal(w.at(-1), sample >> (digimax ? 0 : 4), 'DAC sample ' + i);
+        assert.equal(timers[i] - timers[0], i * 90, 'Timer A drift at sample ' + i);
+        latencies.push(cycle - timers[i]);
+        if (i) gaps.push(cycle - out[i - 1][0]);
       });
-      // CIA1 timer A: 90 cycles per sample, 10947 Hz. The first frames still
-      // have the screen, and so badlines, on.
-      const gaps = out.slice(401).map((w, i) => w[0] - out[i + 400][0]);
-      assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + Math.min(...gaps) + '-' + Math.max(...gaps));
-      const mean = (out.at(-1)[0] - out[400][0]) / (out.length - 401);
-      assert.ok(Math.abs(mean - 90) < 0.01, 'Mean sample period ' + mean);
-      pass(out.length + ' samples exact at 90 cycles, page set at most ' + board.pageDelay.toFixed(1) +
-        ' us after /IO2, then $80 padding' + (digimax ? ' (DigiMax)' : ' (SID)'));
+      const range = a => Math.min(...a) + '..' + Math.max(...a);
+      board.log('Timer to DAC ' + range(latencies) + ', DAC periods ' + range(gaps) +
+        ', first IRQ entry after ' + (start - timers[0]) + ' cycles');
+      assert.ok(latencies.every(t => t >= 0 && t < 90), 'Timer to DAC latency ' + range(latencies));
+      assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + range(gaps));
+      pass(count + ' samples exact at 90 cycles including $80 padding, DAC periods ' +
+        range(gaps) + ' cycles, ' + timing);
       if (digimax) {
         // The C64 reset button: the cartridge must be hidden before the KERNAL looks.
         const traces = board.traces.length;
@@ -518,21 +722,44 @@ function simulate(scenario) {
       // NMI_000 is 400 unrolled LDA $DF00 / LDA $80AB / STA $A000+n, then RTS.
       const rts = cs.NMI_000 + CVD_BLOCK * 9;
       const received = [];
+      let finish, rasterIrqs = 0;
+      const checkDisplay = watchCvdDisplay(board, video);
       const fetch = cpu.onFetch;
       cpu.onFetch = pc => {
-        if (pc === rts) received.push(Buffer.from(ram.subarray(0xa000, 0xa000 + CVD_BLOCK)));
+        if (pc === cs.SIMPLEHANDLER) {
+          assert.equal(board.c64.raster, CVD_RASTER, 'Unexpected CVD raster IRQ');
+          rasterIrqs++;
+        }
+        if (pc === cs.NMI_000) {
+          assert.equal(rasterIrqs, received.length + 1, 'Expected one raster IRQ per CVD block');
+          finish ??= startStream('cvd', video);
+        }
+        if (pc === rts) {
+          received.push(Buffer.from(ram.subarray(0xa000, 0xa000 + CVD_BLOCK)));
+          const t = board.stream;
+          assert.equal(t.count, received.length * CVD_BLOCK, 'CVD block size');
+          board.log('CVD block ' + received.length + ', first /IO2 at ' + t.blockStart +
+            ', last ROML at +' + (t.lastRead - t.blockStart) + ' cycles');
+        }
+        if (pc === cs.CVD_DONE && finish) {
+          checkDisplay();
+          pass(finish(video.length));
+          finish = null;
+        }
         if (fetch) fetch(pc);
       };
       const done = () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT);
       assert.ok(board.run(15000, done), 'CVD playback timeout after ' + received.length + ' blocks');
       cpu.onFetch = fetch;
       assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open ' + media);
+      assert.equal(finish, null, 'CVD timing checks did not finish');
       assert.equal(received.length, CVD_BLOCKS);
+      assert.equal(rasterIrqs, CVD_BLOCKS);
       received.forEach((block, k) => {
         const index = block.findIndex((byte, i) => byte !== video[k * CVD_BLOCK + i]);
         assert.equal(index, -1, 'Block ' + k + ' differs at byte ' + index);
       });
-      pass(CVD_BLOCKS + ' NI stream blocks byte-exact, player at its end');
+      pass(CVD_BLOCKS + ' byte-exact NI blocks, one per PAL frame, 12 cycles/byte, player at its end');
       // The stream is closed; the cartridge must be hidden again.
       board.run(500);
       assert.equal(board.c64.exrom, false, 'Cartridge visible after the NI stream');
@@ -589,6 +816,28 @@ function simulate(scenario) {
       assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Launch timeout');
       assert.equal(ram[0xc100], Number(files[row].name.slice(4, 6)));
       pass(files[row].name + ' loaded and executed after the refusals');
+      return board.nmi;
+    }
+    if (scenario === 'prg-banks') {
+      for (const [row, load] of banks.entries()) {
+        for (let i = 0; i < row; i++) keyWait(0x11);
+        key(13);
+        assert.ok(board.run(2500, () => !board.c64.exrom && at(load + 5)), files[row].name + ' launch timeout');
+        assert.equal(ram[0xc100], load >> 8);
+        checkSelToMenu('SEL after ' + files[row].name);
+      }
+      // Both start through the CBM80 vector at $8000, which increments
+      // $c100 once, and consume the signature as the CRT launch does.
+      for (let row = banks.length; row < files.length; row++) {
+        const count = ram[0xc100];
+        for (let i = 0; i < row; i++) keyWait(0x11);
+        key(13);
+        assert.ok(board.run(2500, () => !board.c64.exrom && at(0x800c)), files[row].name + ' launch timeout');
+        assert.equal(ram[0xc100], (count + 1) & 255, files[row].name + ' cold start');
+        assert.equal(ram[0x8004], 0, files[row].name + ' CBM80 signature left in RAM');
+        pass(files[row].name + ' started through its CBM80 vector');
+        checkSelToMenu('SEL after ' + files[row].name);
+      }
       return board.nmi;
     }
     if (scenario === 'prg-types') {
@@ -706,6 +955,9 @@ function simulate(scenario) {
       launch('PICTURE.KOA', () => at(ks.MAIN + 6));
       assert.ok(ram.subarray(0x2000, 0x3f40).equals(PICTURE.subarray(2, 8002)), 'Koala bitmap mismatch');
       assert.ok(ram.subarray(0x400, 0x7e8).equals(PICTURE.subarray(8002, 9002)), 'Koala screen mismatch');
+      assert.ok(board.c64.io.subarray(0x800, 0xbe8).equals(PICTURE.subarray(9002, 10002).map(b => b & 15)),
+        'Koala colour RAM mismatch');
+      assert.equal(board.c64.io[0x21] & 15, PICTURE[10002] & 15, 'Koala background');
       selBack('SEL after PICTURE.KOA');
       // The plugins get the media path from the menu and open it themselves.
       const ws = symbols('wavplugin.txt');
@@ -731,7 +983,7 @@ function simulate(scenario) {
       // A card swapped meanwhile is initialized again and opens at the root.
       card.swap(goodDisk());
       sel('the card swap', 6000);
-      checkDir('/', ['Media Files', 'PLUGINS']);
+      checkDir('/', ['Media Files']);
       pass('SEL after a card swap: menu at the root');
       return board.nmi;
     }
@@ -765,6 +1017,8 @@ function simulate(scenario) {
     checkBasic();
     pass((external ? 'External reset' : 'Long SEL') + ' returns to BASIC');
   } catch (e) {
+    // Keep the original assertion if execution stopped mid-transfer.
+    consumed = null;
     console.error('t=' + board.ms.toFixed(3) + ' ms, AVR=$' + (board.avr.pc * 2).toString(16) +
       ' C64=$' + cpu.PC.toString(16) + ' NMI=' + board.nmi + ' IO2=' + board.io2 +
       ' resets=' + board.resets + ' sectors=' + board.card.reads + ' page=' + board.c64.page);
@@ -772,21 +1026,38 @@ function simulate(scenario) {
       'NMI vector=$' + ram.readUInt16LE(0x318).toString(16));
     throw e;
   } finally {
+    if (consumed !== null) assert.equal(consumed, board.nmi, 'Unconsumed final NMI');
     if (args.trace) board.log('NMI=' + board.nmi + ' IO2=' + board.io2 + ' SPI blocks=' + card.reads);
     if (latestRead) console.log('     NMI handlers read their byte at most ' + latestRead + ' cycles after the edge');
+    if (args['ram-used']) {
+      const free = board.minSP + 1 - 0x100 - Number(args['ram-used']);
+      console.log('     AVR minimum stack headroom: ' + free + ' B');
+      assert.ok(free >= 0, 'AVR stack reached static SRAM');
+    }
   }
   return board.nmi;
 }
 
 try {
-  const scenarios = ['normal', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'return-dir', 'crt-sel', 'crt-reset',
-    'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
+  const power = { avrStartMs: option('avr-start-ms', 2000), resetMs: option('reset-ms', 2000),
+    floatingLow: args['exrom-low'], dirtyRam: args['dirty-ram'],
+    earlyIrq: args['early-irq'], io2Ns: option('io2-ns', 1000) };
+  const scenarios = ['normal', 'cold-boot', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'return-dir', 'crt-sel', 'crt-reset',
+    'fat32', 'empty', 'path-limits', 'prg-banks', 'prg-read-error', 'keyboard',
+    'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', 'partial-command', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {
     throw Error('--drop-nmi requires a positive pulse number');
   }
-  for (const name of args.scenario === 'all' ? scenarios : [args.scenario]) {
+  const selected = args.scenario === 'all' ? scenarios :
+    args.scenario === 'timing' ? ['cold-boot', ...Object.keys(MEDIA)] : [args.scenario];
+  for (const name of selected) {
     if (!scenarios.includes(name)) throw Error('Unknown scenario: ' + name);
-    const sent = simulate(name);
+    const sent = simulate(name, power);
+    if (name === 'cold-boot' && power.avrStartMs === undefined && power.resetMs === undefined && !power.floatingLow) {
+      // Same weak /EXROM assumption, two different power-on RESET widths.
+      simulate(name, { ...power, resetMs: 80, floatingLow: true, dirtyRam: true });
+      simulate(name, { ...power, resetMs: 50, floatingLow: true }, true);
+    }
     if (Number(args['drop-nmi']) > sent) throw Error('Requested NMI was never sent');
   }
 } catch (error) {

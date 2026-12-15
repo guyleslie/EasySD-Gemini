@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node run.js"
+    "test": "node --test model.test.js && node run.js"
   },
   "dependencies": {
     "@sfotty-pie/sfotty": "0.3.0",

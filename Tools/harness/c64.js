@@ -11,37 +11,60 @@ import { Sfotty } from '@sfotty-pie/sfotty';
 //    is high, so a stalled $DFxx read does not strobe /IO2 again; writes
 //    complete regardless;
 //  - SID and CIA2 port B (DigiMax DAC) writes are recorded with their cycle.
-// No sprites, CIA TOD or serial port, keyboard matrix, audio or disk drive.
-// A timer period is latch + 1 cycles; the 6526 start and IRQ delays are not
-// modelled.
-const LINE = 63, LINES = 312;
+// One keyboard contact at a time. No sprites, CIA TOD, serial port, audio or disk drive.
+// Timer pipeline and delayed IRQ based on Wolfgang Lorenz's CIA6526 model
+// https://ist.uwaterloo.ca/~schepers/MJK/cia6526.html
+export const LINE = 63, LINES = 312;
 
 class CIA {
-  constructor() { this.reset(); }
+  constructor(earlyIrq) {
+    this.earlyIrq = earlyIrq;
+    this.reset();
+  }
 
   reset() {
     this.latch = [0xffff, 0xffff];
     this.counter = [0xffff, 0xffff];
     this.control = [0, 0];
+    this.pipeline = [0, 0];
+    this.load = [0, 0];
     this.mask = 0;
     this.icr = 0;
+    this.irq = false;
   }
 
-  get irq() { return (this.mask & this.icr) !== 0; }
-
-  // One PHI2 cycle. Returns true when an interrupt flag was set.
+  // Old 6526: an ICR read on the underflow cycle can still cancel IRQ.
+  // Once asserted, only an ICR read or reset clears the line.
   tick() {
-    const a = (this.control[0] & 1) !== 0 && this.count(0);
-    const inMode = this.control[1] & 0x60;  // CRB: 0 = PHI2, $40 = timer A underflows
-    const b = (this.control[1] & 1) !== 0 && (inMode === 0 || (inMode === 0x40 && a)) && this.count(1);
-    return a || b;
+    const previous = this.irq;
+    if (this.mask & this.icr) this.irq = true;
+    const a = this.count(0, (this.control[0] & 0x21) === 1);
+    if (a) this.onTimerA?.();
+    const b = this.control[1] & 0x61;
+    this.count(1, b === 1 || (b === 0x41 && a));
+    if (this.earlyIrq && (this.mask & this.icr)) this.irq = true;
+    return previous !== this.irq;
   }
 
-  count(t) {
-    if (this.counter[t]-- !== 0) return false;
+  count(t, clock) {
+    // Two clocks in flight. A force load lands on clock 2 and absorbs
+    // the following count, just as a reload does during continuous play.
+    const pipe = this.pipeline[t];
+    this.pipeline[t] = ((pipe & 1) << 1) | Number(clock);
+    if (this.load[t] && --this.load[t] === 0) {
+      this.counter[t] = this.latch[t];
+      this.pipeline[t] &= 1;
+      return false;
+    }
+    if ((pipe & 2) && this.counter[t]) this.counter[t]--;
+    if (this.counter[t] || !(this.pipeline[t] & 2)) return false;
     this.counter[t] = this.latch[t];
+    this.pipeline[t] &= 1;
     this.icr |= 1 << t;
-    if (this.control[t] & 8) this.control[t] &= ~1;  // one-shot: stop
+    if (this.control[t] & 8) {
+      this.control[t] &= ~1;
+      this.pipeline[t] = 0;
+    }
     return true;
   }
 
@@ -53,6 +76,7 @@ class CIA {
       case 13: {
         const status = this.icr | (this.irq ? 128 : 0);
         this.icr = 0;
+        this.irq = false;
         return status;
       }
       case 14: case 15: return this.control[reg - 14];
@@ -75,7 +99,7 @@ class CIA {
         return true;
       case 14: case 15: {
         const t = reg - 14;
-        if (value & 16) this.counter[t] = this.latch[t];  // force load strobe
+        if (value & 16) this.load[t] = 2;
         this.control[t] = value & ~16;
         return true;
       }
@@ -85,18 +109,20 @@ class CIA {
 }
 
 export class C64 {
-  constructor(roms, io2) {
+  constructor(roms, io2, earlyIrq = false) {
     this.roms = roms;
     this.io2 = io2;
     this.ram = Buffer.alloc(65536);
     this.io = Buffer.alloc(4096);
     this.cpu = new Sfotty(this);
-    this.cia1 = new CIA();
-    this.cia2 = new CIA();
+    this.cia1 = new CIA(earlyIrq);
+    this.cia2 = new CIA(earlyIrq);
     this.cycle = 0;
+    this.stalls = 0;
     this.page = 0;
     this.exrom = false;
     this.cartNmi = false;   // the cartridge's /NMI, driven by the AVR
+    this.key = null;        // one closed CIA1 matrix contact, [PA bit, PB bit]
     this.badlines = true;
     this.sid = [];          // [cycle, register, value] for every SID write
     this.portB = [];        // [cycle, value] for every CIA2 port B write
@@ -150,7 +176,10 @@ export class C64 {
     // Cycles 12-54 (1-based) of a badline: BA low, then AEC low from 15. The
     // CPU is still clocked: it repeats its stalled read and keeps sampling /NMI.
     const stalled = x >= 11 && x <= 53 && this.badline;
-    if (stalled) this.cpu.RDY = false;
+    if (stalled) {
+      this.stalls++;
+      this.cpu.RDY = false;
+    }
     this.cpu.cycle();
     if (stalled) this.cpu.RDY = true;
   }
@@ -183,7 +212,18 @@ export class C64 {
     }
     if (addr >= 0xdc00 && addr < 0xde00) {
       const base = addr & 0xff00, reg = addr & 15, cia = base === 0xdc00 ? this.cia1 : this.cia2;
-      if (reg < 2) return (this.io[(base | reg) & 4095] | ~this.io[(base | (reg + 2)) & 4095]) & 255;
+      if (reg < 2) {
+        const port = (base & 4095) + reg;
+        let pins = (this.io[port] | ~this.io[port + 2]) & 255;
+        if (this.key && cia === this.cia1) {
+          // KERNAL drives one row low on A, reads the columns on B.
+          // A closed contact also works in the reverse scan direction.
+          const other = port ^ 1;
+          const low = this.io[other + 2] & ~this.io[other];
+          if (low & (1 << this.key[reg ^ 1])) pins &= ~(1 << this.key[reg]);
+        }
+        return pins;
+      }
       const value = cia.read(reg);
       if (value === undefined) return this.io[(base | reg) & 4095];
       if (reg === 13) this.lines();
@@ -224,10 +264,16 @@ export class C64 {
         this.lines();
         return;
       }
-      if (base === 0xdd00 && reg === 1) this.portB.push([this.cycle, value]);
+      // DigiMax sees the pins, including inputs left undriven by DDRB.
+      if (base === 0xdd00 && reg === 1) this.portB.push([this.cycle, (value | ~this.io[0xd03]) & 255]);
       this.io[(base | reg) & 4095] = value;
+      if (base === 0xdd00 && reg === 0) this.onDisplayWrite?.(0xdd00);
       return;
     }
-    this.io[addr & 4095] = value;
+    // The VIC reads four bits per character from the separate colour RAM.
+    if (addr < 0xdc00) {
+      this.io[addr & 4095] = value & 15;
+      this.onDisplayWrite?.(addr);
+    } else this.io[addr & 4095] = value;
   }
 }

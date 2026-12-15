@@ -1,4 +1,4 @@
-// Minimal FAT16 superfloppy. Every cluster is one 512-byte sector.
+// FAT16 or FAT32 superfloppy. Every cluster is one 512-byte sector.
 // Encode the long-name records before the corresponding short FAT entry.
 function writeLongName(disk, offset, name, alias) {
   let checksum = 0;
@@ -21,45 +21,69 @@ function writeLongName(disk, offset, name, alias) {
 }
 
 // files: { name, bytes } for a file, { name, files } for a subdirectory.
-export function makeDisk(menu, files) {
-  const sectors = 8192, fatSize = 32, rootSize = 16;
+export function makeDisk(menu, files, { fat32 = false, fragmented = false } = {}) {
+  const sectors = fat32 ? 69632 : 8192, fatSize = fat32 ? 544 : 32;
+  const reserved = fat32 ? 32 : 1, rootSize = 16;
   const disk = Buffer.alloc(sectors * 512);
   disk.set([0xeb, 0x3c, 0x90]);
   disk.write('EASYSD  ', 3);
   disk.writeUInt16LE(512, 11);
   disk[13] = 1;
-  disk.writeUInt16LE(1, 14);
+  disk.writeUInt16LE(reserved, 14);
   disk[16] = 2;
-  disk.writeUInt16LE(rootSize * 16, 17);
-  disk.writeUInt16LE(sectors, 19);
   disk[21] = 0xf8;
-  disk.writeUInt16LE(fatSize, 22);
-  disk.write('FAT16   ', 54);
   disk.writeUInt16LE(0xaa55, 510);
-  const fat = disk.subarray(512, (1 + fatSize) * 512);
-  fat.writeUInt32LE(0xfffffff8);
-  const rootStart = 512 + 2 * fat.length;
-  const data = rootStart + rootSize * 512;
+  if (fat32) {
+    disk.writeUInt32LE(sectors, 32);
+    disk.writeUInt32LE(fatSize, 36);
+    disk.writeUInt32LE(2, 44); // root cluster
+    disk.writeUInt16LE(1, 48);
+    disk.writeUInt16LE(6, 50);
+    disk.write('FAT32   ', 82);
+    disk.writeUInt32LE(0x41615252, 512);
+    disk.writeUInt32LE(0x61417272, 512 + 484);
+    disk.fill(255, 512 + 488, 512 + 496); // free count and next free unknown
+    disk.writeUInt16LE(0xaa55, 1022);
+    disk.copy(disk, 6 * 512, 0, 1024);
+  } else {
+    disk.writeUInt16LE(rootSize * 16, 17);
+    disk.writeUInt16LE(sectors, 19);
+    disk.writeUInt16LE(fatSize, 22);
+    disk.write('FAT16   ', 54);
+  }
+  const fat = disk.subarray(reserved * 512, (reserved + fatSize) * 512);
+  const rootStart = reserved * 512 + 2 * fat.length;
+  const data = rootStart + (fat32 ? 0 : rootSize * 512);
+  const eoc = fat32 ? 0x0fffffff : 0xffff;
+  const link = (cluster, value) => fat.writeUIntLE(value, cluster * (fat32 ? 4 : 2), fat32 ? 4 : 2);
+  link(0, eoc - 7);
+  link(1, eoc);
   let next = 2;
   // Chain clusters for bytes and copy them in; returns the first cluster.
   // An empty file has none: cluster 0, as FAT stores it.
-  function store(bytes) {
+  function store(bytes, stride = 1) {
     if (!bytes.length) return 0;
     const start = next;
-    const end = start + Math.ceil(bytes.length / 512);
-    if (end > fat.length / 2) throw Error('Invalid fixture size');
-    for (; next < end; next++) {
-      fat.writeUInt16LE(next + 1 === end ? 0xffff : next + 1, next * 2);
+    for (let offset = 0; offset < bytes.length; offset += 512) {
+      const pos = data + (next - 2) * 512;
+      if (pos + 512 > disk.length) throw Error('Invalid fixture size');
+      link(next, offset + 512 >= bytes.length ? eoc : next + stride);
+      disk.set(bytes.subarray(offset, offset + 512), pos);
+      next += stride;
     }
-    disk.set(bytes, data + (start - 2) * 512);
     return start;
   }
+  const needsLFN = name => name !== '.' && name !== '..' && !/^[A-Z0-9_-]{1,8}(\.[A-Z0-9_-]{1,3})?$/.test(name);
+  let aliasId = 0;
   function entry(dir, name, start, size, attr) {
     const [stem, ext = ''] = name.split('.');
-    const alias = name.startsWith('.') ? name.padEnd(11)
-      : (stem.length > 8 ? 'LONG' + String(start).padStart(4, '0') : stem.padEnd(8)) + ext.padEnd(3);
-    if (stem.length > 8) dir.offset = writeLongName(disk, dir.offset, name, alias);
-    if (dir.offset >= dir.end) throw Error('Fixture directory overflow');
+    const long = needsLFN(name);
+    const suffix = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1, name.lastIndexOf('.') + 4) : '';
+    const alias = long ? 'LONG' + String(++aliasId).padStart(4, '0') + suffix.toUpperCase().padEnd(3)
+      : name.startsWith('.') ? name.padEnd(11) : stem.padEnd(8) + ext.padEnd(3);
+    const slots = 1 + (long ? Math.ceil(name.length / 13) : 0);
+    if (dir.offset + 32 * slots > dir.end) throw Error('Fixture directory overflow');
+    if (long) dir.offset = writeLongName(disk, dir.offset, name, alias);
     disk.write(alias, dir.offset);
     disk[dir.offset + 11] = attr;
     disk.writeUInt16LE(start, dir.offset + 26);
@@ -68,12 +92,12 @@ export function makeDisk(menu, files) {
   }
   function add(dir, file, parent) {
     if (!file.files) {
-      entry(dir, file.name, store(file.bytes), file.bytes.length, 0x20);
+      entry(dir, file.name, store(file.bytes, fragmented ? 3 : 1), file.bytes.length, file.hidden ? 0x22 : 0x20);
       return;
     }
     // 16 entries per cluster: ".", "..", then each name with its long-name records.
     const slots = file.files.reduce((n, { name }) =>
-      n + 1 + (name.split('.')[0].length > 8 ? Math.ceil(name.length / 13) : 0), 2);
+      n + 1 + (needsLFN(name) ? Math.ceil(name.length / 13) : 0), 2);
     const clusters = Math.ceil(slots / 16);
     const start = store(Buffer.alloc(clusters * 512));
     const sub = { offset: data + (start - 2) * 512 };
@@ -81,12 +105,13 @@ export function makeDisk(menu, files) {
     entry(sub, '.', start, 0, 0x10);
     entry(sub, '..', parent, 0, 0x10);
     for (const child of file.files) add(sub, child, start);
-    entry(dir, file.name, start, 0, 0x10);
+    entry(dir, file.name, start, 0, file.hidden ? 0x12 : 0x10);
   }
-  const root = { offset: rootStart, end: data };
-  if (menu) entry(root, 'EASYSD.PRG', store(menu), menu.length, 0x22); // hidden
+  if (fat32) store(Buffer.alloc(rootSize * 512));
+  const root = { offset: rootStart, end: rootStart + rootSize * 512 };
+  if (menu) entry(root, 'EASYSD.PRG', store(menu, fragmented ? 3 : 1), menu.length, 0x22); // hidden
   for (let i = files.length - 1; i >= 0; i--) add(root, files[i], 0);
-  disk.set(fat, 512 + fat.length);
+  disk.set(fat, reserved * 512 + fat.length);
   return disk;
 }
 
@@ -95,11 +120,14 @@ export class Card {
   constructor(disk) {
     this.disk = disk;
     this.reads = 0;
+    // Number of SPI fill bytes before a data token. Deterministic per read.
+    this.waitBytes = () => 0;
     this.present = true;
     this.initAttempts = 0;
     this.idle = true;
     // Sectors that answer a read with a data error token, as a worn card does.
     this.failSectors = new Set();
+    this.silentSectors = new Set();
     this.deselect();
   }
 
@@ -121,8 +149,9 @@ export class Card {
   block(sector) {
     if (sector >= this.disk.length / 512) throw Error('SD sector out of range: ' + sector);
     this.reads++;
+    if (this.silentSectors.has(sector)) return []; // R1 accepted, no data token until deselect
     if (this.failSectors.has(sector)) return [0x04];  // data error token: card ECC failed
-    return [0xfe, ...this.disk.subarray(sector * 512, (sector + 1) * 512), 0xff, 0xff];
+    return [...Array(this.waitBytes(this.reads)).fill(0xff), 0xfe, ...this.disk.subarray(sector * 512, (sector + 1) * 512), 0xff, 0xff];
   }
 
   transfer(byte) {
@@ -130,6 +159,7 @@ export class Card {
     if (!this.command.length && (byte & 0xc0) !== 0x40) {
       if (this.multi !== null) {
         this.reply = this.block(this.multi++);
+        if (!this.reply.length) this.multi = null;
         this.index = 0;
       }
       return 0xff;
@@ -163,7 +193,7 @@ export class Card {
       case 17:
       case 18:
         this.reply = [255, 0, ...this.block(arg)];
-        this.multi = cmd === 18 ? arg + 1 : null;
+        this.multi = cmd === 18 && !this.silentSectors.has(arg) ? arg + 1 : null;
         break;
       case 12: this.multi = null; this.reply = [255, 0]; break;
       default: throw Error('Unsupported SPI command CMD' + cmd);
