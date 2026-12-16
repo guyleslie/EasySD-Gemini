@@ -47,7 +47,7 @@ static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
 // During command handling the stream buffer is idle. Leave args[0..129]
 // intact, even when walking a path. CRT validation uses bytes 194..273.
-// KOA can reuse the SFN space once both files have been opened.
+// A Koala launch can reuse the SFN space once both files have been opened.
 static char* const pathScratch = (char*)sharedBuf.ni + 130;
 static char* const s_sfnBuf = (char*)sharedBuf.ni + 274;
 
@@ -824,7 +824,6 @@ static bool EndsWithIgnoreCase(const char* value, const char* suffix) {
 static uint8_t DetectEntryTypeFromName(const char* value) {
   if (EndsWithIgnoreCase(value, ".prg")) return ENTRY_TYPE_PRG;
   if (EndsWithIgnoreCase(value, ".crt")) return ENTRY_TYPE_CRT;
-  if (EndsWithIgnoreCase(value, ".koa")) return ENTRY_TYPE_KOA;
   if (EndsWithIgnoreCase(value, ".wav")) return ENTRY_TYPE_WAV;
   if (EndsWithIgnoreCase(value, ".cvd")) return ENTRY_TYPE_CVD;
   return ENTRY_TYPE_FILE;
@@ -930,11 +929,15 @@ static uint8_t CheckLaunchable(File& file, uint8_t type) {
   return type == ENTRY_TYPE_PRG && IsLoadablePrg(file) ? SUCCESSFUL : INVALID_CONTENT;
 }
 
-static bool RestorePathIfProvided(char* returnPath) {
-  if (returnPath == NULL || returnPath[0] == '\0') {
-    return true;
-  }
-  return dirFunc.NavigateToPath(returnPath);
+// A Koala Painter picture saved as a PRG: the $6000 load address and its
+// 10001 bytes (bitmap, screen, colour, background), nothing more. It goes
+// to KOAPLUGIN.PRG instead of the RAM loader. Leaves the file at byte 0.
+static bool IsKoalaPrg(File& file) {
+  if (file.size() != 10003UL) return false;
+  uint8_t loadAddress[2];
+  const bool koala = file.read(loadAddress, 2) == 2 && loadAddress[0] == 0x00 && loadAddress[1] == 0x60;
+  file.seekSet(0);
+  return koala;
 }
 
 // SdFat uses millis() to time out a missing data token. Let Timer0 run
@@ -969,9 +972,9 @@ static void TransmitZeroBytes(uint32_t byteCount) {
 // CartApi PUBLIC METHODS
 // ============================================================================
 
-// Uses already-open workingFile (set by caller).  Mirrors LoadAndLaunchOpenedFile
-// for PRGs: caller opens by dirIdx, then calls this for the two-file transfer.
-void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
+// workingFile holds a Koala PRG (IsKoalaPrg). Mirrors LoadAndLaunchOpenedFile:
+// one transfer of its 10001 picture bytes to $2000 and KOAPLUGIN.PRG to $C000.
+void CartApi::HandleKoalaInvokeFromOpenFile() {
   const uint16_t KOA_LOAD_ADDR = 0x2000;
   const uint16_t KOA_PAYLOAD_SIZE = 10001;
   const uint16_t KOA_PLUGIN_ADDR = 0xC000;
@@ -983,22 +986,9 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
   uint8_t* pluginPayload = sharedBuf.ni + KOA_PLUGIN_BUFFER_OFFSET;
   File pluginFile;
 
-  uint32_t mediaSize = workingFile.size();
-  uint16_t mediaSkip = 0;
-  if (mediaSize == 10003UL) {
-    mediaSkip = 2;
-  } else if (mediaSize != KOA_PAYLOAD_SIZE) {
-    LOGE(SYS, "KOA media bad");
-    workingFile.close();
-    RestorePathIfProvided(returnPath);
-    HandleResponse(INVALID_CONTENT, 0);
-    return;
-  }
-
-  if (mediaSkip != 0 && !workingFile.seek(mediaSkip)) {
+  if (!workingFile.seekSet(2)) {   // past the load address
     LOGE(SYS, "KOA media seek");
     workingFile.close();
-    RestorePathIfProvided(returnPath);
     HandleResponse(CANT_SEEK, 0);
     return;
   }
@@ -1007,7 +997,6 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
   if (!pluginFile) {
     LOGE(SYS, "KOA plugin missing");
     workingFile.close();
-    RestorePathIfProvided(returnPath);
     HandleResponse(PLUGIN_NOT_FOUND, 0);
     return;
   }
@@ -1017,7 +1006,6 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
     LOGE(SYS, "KOA plugin size");
     pluginFile.close();
     workingFile.close();
-    RestorePathIfProvided(returnPath);
     HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
@@ -1028,7 +1016,6 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
     LOGE(SYS, "KOA plugin addr");
     pluginFile.close();
     workingFile.close();
-    RestorePathIfProvided(returnPath);
     HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
@@ -1039,7 +1026,6 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
   if (pluginRead != (int)pluginPayloadSize) {
     LOGE(SYS, "KOA plugin read");
     workingFile.close();
-    RestorePathIfProvided(returnPath);
     HandleResponse(PLUGIN_DAMAGED, 0);
     return;
   }
@@ -1077,20 +1063,6 @@ void CartApi::HandleKoalaInvokeFromOpenFile(char* returnPath) {
   LOGI(SYS, "KOA launched");
 }
 
-// Open media file by SFN path from the current CWD (already set to parent dir
-// by HandleInvokeWithName), then run the two-file KOA transfer.
-void CartApi::HandleKoalaInvoke(const char* mediaPath, char* returnPath) {
-  if (workingFile && workingFile.isOpen()) workingFile.close();
-  workingFile = sd.open(mediaPath, FILE_READ);
-  if (!workingFile) {
-    LOGE(SYS, "KOA media open");
-    RestorePathIfProvided(returnPath);
-    HandleResponse(FILE_NOT_FOUND, 0);
-    return;
-  }
-  HandleKoalaInvokeFromOpenFile(returnPath);
-}
-
 void CartApi::HandleInvokeWithName() {
   if (!GetArgumentsDynamic(1)) return;
   unsigned int fileNameLength = Arguments[1];
@@ -1108,7 +1080,6 @@ void CartApi::HandleInvokeWithName() {
   strncpy(savedPath, dirFunc.currentPath, 63);
   savedPath[63] = '\0';
 
-  bool isKoa = EndsWithIgnoreCase(fileName, ".koa");
   bool expectPluginSession = IsPluginPrgPath(fileName);
 
   // For absolute paths (e.g. "/PLUGINS/PRGPLUGIN.PRG"), the target file is NOT
@@ -1142,7 +1113,7 @@ void CartApi::HandleInvokeWithName() {
 
   // Resolve the basename to its 8.3 SFN before any sd.open() downstream.
   // SdFat 2.x sd.open()/sd.exists() can fail for LFN names with spaces or
-  // lowercase even when the file is on disk; the SFN form (PICBRA~1.KOA)
+  // lowercase even when the file is on disk; the SFN form (PICBRA~1.PRG)
   // opens reliably for the same entry.  FindFileSFN iterates via openNext
   // (which handles LFN entries) and writes the SFN into sfnBuf.
   // sfnBuf needs at most 13 bytes (8.3 + null) — 16 for safety.
@@ -1155,16 +1126,16 @@ void CartApi::HandleInvokeWithName() {
   }
   openName = s_sfnBuf;
 
-  if (isKoa) {
-    HandleKoalaInvoke(openName, savedPath);
-    return;
-  }
-
   // Opened and checked from the parent directory, before the menu is gone.
   // A plugin that cannot run is named on the menu's status line.
   if (workingFile.isOpen()) workingFile.close();
   workingFile = sd.open(openName, FILE_READ);
   const uint8_t type = DetectEntryTypeFromName(openName);
+  if (!expectPluginSession && type == ENTRY_TYPE_PRG && workingFile && IsKoalaPrg(workingFile)) {
+    if (strcmp(savedPath, dirFunc.currentPath) != 0) dirFunc.NavigateToPath(savedPath);
+    HandleKoalaInvokeFromOpenFile();
+    return;
+  }
   const uint8_t refusal = workingFile ? CheckLaunchable(workingFile, type) : FILE_CANNOT_BE_OPENED;
   if (refusal != SUCCESSFUL) {
     workingFile.close();
@@ -1215,10 +1186,9 @@ void CartApi::HandleInvokeWithIndex() {
     return;
   }
 
-  // KOA files require a two-file transfer (media + KOAPLUGIN.PRG).
-  // workingFile is already open; HandleKoalaInvokeFromOpenFile uses it directly.
-  if (selectedType == ENTRY_TYPE_KOA) {
-    HandleKoalaInvokeFromOpenFile(nullptr);
+  // A Koala picture saved as a PRG goes to KOAPLUGIN.PRG (two-file transfer).
+  if (selectedType == ENTRY_TYPE_PRG && IsKoalaPrg(workingFile)) {
+    HandleKoalaInvokeFromOpenFile();
     return;
   }
 

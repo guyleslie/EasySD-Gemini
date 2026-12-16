@@ -140,8 +140,7 @@ class CartApi {
   void HandleEndTalking();
   void HandleInvokeWithName();
   void HandleInvokeWithIndex();
-  void HandleKoalaInvokeFromOpenFile(char* returnPath);
-  void HandleKoalaInvoke(const char* mediaPath, char* returnPath);
+  void HandleKoalaInvokeFromOpenFile();
   void HandleStream();
   void HandleVideoStream();
   void HandleReadNextChunk();

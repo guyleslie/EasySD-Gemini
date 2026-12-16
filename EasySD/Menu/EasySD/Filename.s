@@ -2,7 +2,7 @@ ENTRY_TYPE_FILE = $00
 ENTRY_TYPE_PRG  = $01
 ENTRY_TYPE_CRT  = $02
 ENTRY_TYPE_DIR  = $04
-ENTRY_TYPE_KOA  = $08
+; $08 was .KOA: Koala pictures are PRGs now, the firmware tells them apart.
 ENTRY_TYPE_WAV  = $09
 ENTRY_TYPE_CVD  = $0A
 
@@ -82,30 +82,6 @@ SETEXT_CVD
 	STA EXTBUF+1
 	LDA #$64		; d
 	STA EXTBUF+2
-	RTS
-
-
-; Case-insensitive KOA check.
-ISKOA
-	LDA EXT_LEN
-	CMP #3
-	BNE _iskoa_no
-	LDA EXTBUF
-	ORA #$20
-	CMP #$6B		; 'k'
-	BNE _iskoa_no
-	LDA EXTBUF+1
-	ORA #$20
-	CMP #$6F		; 'o'
-	BNE _iskoa_no
-	LDA EXTBUF+2
-	ORA #$20
-	CMP #$61		; 'a'
-	BNE _iskoa_no
-	CLC
-	RTS
-_iskoa_no
-	SEC
 	RTS
 
 

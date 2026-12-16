@@ -536,17 +536,12 @@ NODIRECTORY
 	BEQ PROGRAM
 	CMP #ENTRY_TYPE_CRT
 	BEQ PROGRAM
-	CMP #ENTRY_TYPE_KOA
-	BEQ META_KOA
 	CMP #ENTRY_TYPE_WAV
 	BEQ META_WAV
 	CMP #ENTRY_TYPE_CVD
 	BEQ META_CVD
 
 	JMP UNKNOWNFILE
-META_KOA
-	JSR SETEXT_KOA
-	JMP PLUGIN
 META_WAV
 	JSR SETEXT_WAV
 	JMP PLUGIN
@@ -558,18 +553,6 @@ PLUGIN
 	; opens it at launch and answers ERR_PLUGIN_NOT_FOUND when it is not
 	; there; the name is built for every type so SHOW_ERROR can print it.
 	JSR BUILDPLUGINNAME_PRG
-	JSR ISKOA
-	BCS PLUGIN_PRG_PATH
-
-	; KOA: use INVOKE_WITH_INDEX — Arduino detects .koa and handles the two-file
-	; transfer (media + KOAPLUGIN.PRG) without a path round-trip to the Arduino.
-	JSR PREPARE_LAUNCH_DISPLAY
-	LDA CURPAGEINDEX
-	JSR GETCURRENTROW
-	LDY #$00		; flags = 0
-	JSR PROT_InvokeWithIndex
-	BCS LAUNCH_FAILED
-	JMP *			; the firmware resets the C64 into the loader
 
 PLUGIN_PRG_PATH
 	; Ask for the complete name of this row. The launch wipes PATHBUFFER
@@ -607,6 +590,10 @@ UNKNOWNFILE
 	JMP INPUT_GET
 
 PROGRAM
+	; A Koala picture saved as a PRG goes to KOAPLUGIN.PRG, which the
+	; firmware sends along with it. Name it for a plugin error.
+	JSR SETEXT_KOA
+	JSR BUILDPLUGINNAME_PRG
 	JSR PREPARE_LAUNCH_DISPLAY
 	LDA CURPAGEINDEX
 	JSR GETCURRENTROW
@@ -1094,8 +1081,6 @@ _paf_file
 	BEQ _paf_ext_prg
 	CMP #ENTRY_TYPE_CRT
 	BEQ _paf_ext_crt
-	CMP #ENTRY_TYPE_KOA
-	BEQ _paf_ext_koa
 	CMP #ENTRY_TYPE_WAV
 	BEQ _paf_ext_wav
 	CMP #ENTRY_TYPE_CVD
@@ -1177,13 +1162,6 @@ _paf_ext_crt
 	LDA #$52		; R
 	STA ZP_MENU_EXT_CH1
 	LDA #$54		; T
-	JMP _paf_ext_done
-_paf_ext_koa
-	LDA #$4B		; K
-	STA ZP_MENU_EXT_CH0
-	LDA #$4F		; O
-	STA ZP_MENU_EXT_CH1
-	LDA #$41		; A
 	JMP _paf_ext_done
 _paf_ext_wav
 	LDA #$57		; W

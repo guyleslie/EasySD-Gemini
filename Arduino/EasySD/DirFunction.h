@@ -7,7 +7,7 @@
 #define ENTRY_TYPE_PRG  0x01
 #define ENTRY_TYPE_CRT  0x02
 #define ENTRY_TYPE_DIR  0x04
-#define ENTRY_TYPE_KOA  0x08
+// 0x08 was .KOA: Koala pictures are PRGs now (IsKoalaPrg in CartApi.cpp).
 #define ENTRY_TYPE_WAV  0x09
 #define ENTRY_TYPE_CVD  0x0A
 
@@ -48,7 +48,7 @@ class DirFunction {
 
     // Resolve a (possibly LFN) basename to its 8.3 short filename (SFN).
     // SdFat 2.x sd.open()/sd.chdir() can fail for LFN names with spaces or
-    // lowercase even when the entry exists; the SFN form (e.g. PICBRA~1.KOA,
+    // lowercase even when the entry exists; the SFN form (e.g. PICBRA~1.PRG,
     // KOALAP~1) opens reliably for the same on-disk entry. Iterates CWD via
     // openNext (which reads LFN entries correctly), matches the entire LFN ignoring
     // ASCII case, then writes the SFN into outSFN.
