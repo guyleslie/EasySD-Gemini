@@ -7,6 +7,7 @@ RIFF header — the exact format expected by the WavPlayer plugin.
 
 Usage:
     python Tools/wavtoeasysd.py input.mp3 output.wav
+    python Tools/wavtoeasysd.py input.mp3 output.wav --mode sid8
     python Tools/wavtoeasysd.py input.mp3 output.wav --mode sid
 
 Requires: ffmpeg in PATH (for MP3/FLAC/OGG/WAV input and resampling).
@@ -20,9 +21,14 @@ PAL timing note:
     rate; an 11025 Hz file would play 0.7% slow, 12 cents flat.
 
 Modes:
-    (default) → 10947 Hz mono, 8-bit unsigned PCM.
-                Works with both DigiMax (full 8-bit) and SID (4-bit effective,
-                since the lower nibble is ignored by WavPlayer's SHIFT4BIT table).
+    (default) → 10947 Hz mono, 8-bit unsigned PCM, as ffmpeg makes it.
+                Plays in every WavPlayer mode; no level processing.
+
+    --mode sid8 → 10947 Hz mono, 8-bit, processed as --mode sid below but
+                 rounded to 256 levels, fading to 128. For WavPlayer's
+                 SID 8-BIT mode (Mahoney's $D418 tables, ~250 levels on a
+                 6581 or 8580) and for DigiMax: a loud, steady level uses
+                 the most of either.
 
     --mode sid → 10947 Hz mono, 4-bit value stored in upper nibble of each byte.
                  Processing: HP filter (80 Hz, removes DC offset / start-stop pops),
@@ -30,9 +36,9 @@ Modes:
                  loudest 0.5% of samples, rounding to 16 levels, 50ms fade-in/out.
                  --dither adds +-1 LSB TPDF dither: no granular distortion on
                  quiet passages, but a steady hiss at 16 levels.
-                 WavPlayer reads: LDA SHIFT4BIT,Y  (SHIFT4BIT[n] = n >> 4)
+                 WavPlayer's SID 4-BIT mode writes D418_TABLE[n] = n >> 4,
                  so the 4-bit sample is in the upper nibble: byte = (value << 4).
-                 Also works with DigiMax in compat mode — DAC accuracy is 4-bit.
+                 Also plays in the other modes, at 4-bit accuracy.
 """
 
 import argparse
@@ -111,14 +117,15 @@ def convert_with_ffmpeg(input_path: str, sample_rate: int, channels: int = 1) ->
 
 
 def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
-                          dither: bool = False) -> bytes:
-    """Decode and process audio for SID 4-bit playback (PLAYTYPE_ONLYSID).
+                          dither: bool = False, bits: int = 4) -> bytes:
+    """Decode and process audio for SID playback, 4 or 8 bits.
 
     WavPlayer reads the byte from IO2 and does:
-        LDA SHIFT4BIT, Y   ; SHIFT4BIT[n] = n >> 4
-        STA $D418           ; SID master volume register (0-15)
+        LDA D418_TABLE, Y   ; 4-bit mode: n >> 4; 8-bit mode: Mahoney's table
+        STA $D418
 
-    So the 4-bit sample must live in the upper nibble: byte = (value << 4).
+    So a 4-bit sample must live in the upper nibble: byte = (value << 4).
+    An 8-bit sample is the byte itself, silence at 128.
 
     Processing pipeline:
       1. ffmpeg: resample to 10947 Hz mono, HP filter at 80 Hz (removes DC
@@ -129,13 +136,13 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
          of 1.4 of the 16 levels, toggling between two or three levels in
          19% of the song, which a SID plays as constant fizzing. Clipping
          0.5% of the samples doubles the RMS and gains ~6 dB SINAD.
-      3. Rounding to 16 levels; with dither=True, +-1 LSB TPDF dither first.
+      3. Rounding to 16 (256) levels; with dither=True, +-1 LSB TPDF dither first.
          At 4 bits that dither is a steady hiss, louder than the rounding
          error it decorrelates (on a C64 SID it was heard as constant
          sizzling), so it is off by default.
-      4. 50 ms fade-in / fade-out to mid-scale (value=8) to eliminate any
+      4. 50 ms fade-in / fade-out to mid-scale (8, or 128) to eliminate any
          remaining start/stop transient.
-      5. Store as (4bit_value << 4) — lower nibble always zero.
+      5. 4 bits: store as (value << 4), lower nibble always zero. 8 bits: as is.
 
     Returns raw 8-bit unsigned PCM bytes (no WAV header).
     """
@@ -171,22 +178,25 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
     output = bytearray(n)
     rand = random.random
 
+    top = (1 << bits) - 1                            # 15 or 255
+    mid = 1 << (bits - 1)                            # 8 or 128: silence
+    shift = 8 - bits                                 # 4-bit values go high
     for i, s in enumerate(samples):
         f = max(-1.0, min(1.0, s * scale))            # -1 … +1, loudest 0.5% clipped
-        noise = rand() - rand() if dither else 0.0   # TPDF, ±1 LSB at 4-bit
-        val = int((f + 1.0) * 7.5 + noise + 0.5)    # float → 0 … 15
-        val = max(0, min(15, val))
+        noise = rand() - rand() if dither else 0.0   # TPDF, ±1 LSB
+        val = int((f + 1.0) * top / 2 + noise + 0.5)  # float → 0 … top
+        val = max(0, min(top, val))
 
-        # Fade-in: ramp from mid-scale (8) to full amplitude
+        # Fade-in: ramp from mid-scale to full amplitude
         if i < fade_len:
             fade = i / fade_len
-            val = int(8.0 * (1.0 - fade) + val * fade + 0.5)
-        # Fade-out: ramp from full amplitude back to mid-scale (8)
+            val = int(mid * (1.0 - fade) + val * fade + 0.5)
+        # Fade-out: ramp from full amplitude back to mid-scale
         elif i >= n - fade_len:
             fade = (n - 1 - i) / fade_len
-            val = int(8.0 * (1.0 - fade) + val * fade + 0.5)
+            val = int(mid * (1.0 - fade) + val * fade + 0.5)
 
-        output[i] = val << 4     # upper nibble = 4-bit sample; lower nibble = 0
+        output[i] = val << shift
 
     return bytes(output)
 
@@ -198,17 +208,17 @@ def main() -> None:
     parser.add_argument('input',  help='Input audio file (mp3, wav, flac, ogg, …)')
     parser.add_argument('output', help='Output .wav file')
     parser.add_argument(
-        '--mode', choices=['sid'], default=None,
+        '--mode', choices=['sid8', 'sid'], default=None,
         help=(
-            'sid = 10947 Hz mono, 4-bit value in upper nibble '
-            '(HP filter + loudness normalisation + fade-in/out). '
-            'Default (omit --mode): 10947 Hz mono, plain 8-bit unsigned PCM '
-            'for DigiMax or basic SID use.'
+            'sid8 = 10947 Hz mono, 8-bit, HP filter + loudness normalisation + '
+            'fade-in/out, for the SID 8-BIT mode and DigiMax. '
+            'sid = the same at 4 bits, value in the upper nibble, for SID 4-BIT. '
+            'Default (omit --mode): 10947 Hz mono, plain 8-bit unsigned PCM.'
         ),
     )
     parser.add_argument(
         '--dither', action='store_true',
-        help='sid mode only: add +-1 LSB TPDF dither before the 4-bit rounding '
+        help='sid and sid8 modes: add +-1 LSB TPDF dither before the rounding '
              '(less distortion on quiet passages, a steady hiss instead)',
     )
     args = parser.parse_args()
@@ -219,13 +229,14 @@ def main() -> None:
 
     sample_rate = PAL_SAMPLE_RATE
 
-    if args.mode == 'sid':
+    if args.mode in ('sid', 'sid8'):
+        bits = 8 if args.mode == 'sid8' else 4
         print(
             f"Converting '{args.input}' -> '{args.output}'  "
-            f"[SID 4-bit: HP filter + {'TPDF dither + ' if args.dither else ''}fade, "
+            f"[SID {bits}-bit: HP filter + {'TPDF dither + ' if args.dither else ''}fade, "
             f"{sample_rate} Hz mono] …"
         )
-        pcm_data = convert_sid_optimized(args.input, sample_rate, args.dither)
+        pcm_data = convert_sid_optimized(args.input, sample_rate, args.dither, bits)
         channels = 1
     else:
         print(
