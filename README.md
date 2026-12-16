@@ -14,7 +14,7 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 
 - Browse folders and load `.PRG` programs directly from SD card — a typical 50 KB game loads in about 4 seconds
 - Plugin system for additional file types — loaded on demand
-- Supported file formats: `.PRG`, `.KOA` (Koala graphics), `.WAV` (audio), `.CVD` (CVD video)
+- Supported file formats: `.PRG` (programs; Koala pictures saved as PRGs open in the Koala viewer), `.CRT`, `.WAV` (audio), `.CVD` (CVD video)
 - FAT16 / FAT32, any SD card capacity, long filenames supported
 - C64 boots normally to BASIC
 - Short press MENU/RESET (SEL) button → open menu, in the folder the last program or media file was started from; long press → return to BASIC
@@ -45,7 +45,7 @@ SD:/
 ├── EASYSD.PRG          ← C64 menu, loaded on SEL press
 ├── PLUGINS/
 │   ├── PRGPLUGIN.PRG   ← PRG loader with KERNAL compatibility (KernalBridge)
-│   ├── KOAPLUGIN.PRG   ← Koala graphics viewer
+│   ├── KOAPLUGIN.PRG   ← Koala viewer for Koala pictures saved as .PRG
 │   ├── WAVPLUGIN.PRG   ← WAV audio player
 │   └── CVDPLUGIN.PRG   ← CVD video player
 ├── GAMES/

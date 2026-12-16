@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-16. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27780 / 32768 B (84%, 4988 B free) | 1474 / 2048 B (574 B free) |
-| debug | 30900 / 32768 B (94%, 1868 B free) | 1478 / 2048 B (570 B free) |
+| release | 27700 / 32768 B (84%, 5068 B free) | 1470 / 2048 B (578 B free) |
+| debug | 30774 / 32768 B (93%, 1994 B free) | 1474 / 2048 B (574 B free) |
 
 Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
 launcher is embedded in the Nano image. The EPROM code has not changed.
@@ -20,7 +20,7 @@ launcher is embedded in the Nano image. The EPROM code has not changed.
 
 The [PC harness](../Tools/harness/README.md) runs 31 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 156 B in release and in debug. The latest
+was 160 B in release and 158 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -263,6 +263,30 @@ Hardware acceptance: `BADAPPLE.CVD` at 15 fps plays to its end at an even
 pace, with clean pictures (no torn or shifted rows), and SEL returns to the
 menu. If it stutters, re-encode with `--fps 12` or `--fps 10` and compare:
 that would mean the card answers slower than the harness assumes.
+
+---
+
+## 2e. Koala pictures as PRGs — PC tests pass, verify on hardware
+
+Koala Painter pictures came onto the card as PRGs and had to be renamed to
+`.KOA` by hand. The firmware now tells them apart: a PRG of exactly 10003
+bytes with load address $6000 (`IsKoalaPrg()`) goes to `KOAPLUGIN.PRG` in the
+same two-file transfer the `.KOA` type used. None of the 504 PRGs on the test
+card has that size or that load address. `.KOA` is no longer an entry type;
+the menu shows such a file as not supported. A PRG launch names
+`KOAPLUGIN.PRG` if the firmware reports a plugin error. `EASYSD_API_VERSION`
+is 3: an older firmware would load the picture as a program.
+
+The card's `KOALA PAINTER` folder: 23 names began with a $81 byte left from
+the C64 file names, shown as `?`; it was removed, and the extensions are
+`.prg`.
+
+Harness: `return-dir` shows `PICTURE.PRG` byte for byte; `launch-errors`
+refuses `BADPIC.KOA` in the menu and names the missing `KOAPLUGIN.PRG` for
+`PICTURE.PRG`.
+
+Hardware acceptance: each picture in `KOALA PAINTER` shows correctly, SEL
+returns to the folder, and the PRGs in `PRG` still start as programs.
 
 ---
 
