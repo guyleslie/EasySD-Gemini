@@ -162,14 +162,14 @@ There is no dedicated plugin for CRT files; the loader path is a first-class fea
 COMMAND_OPEN_FILE=2, COMMAND_CLOSE_FILE=3, COMMAND_READ_FILE=78
 COMMAND_GET_INFO_FOR_FILE=8, COMMAND_GET_PATH=9
 COMMAND_READ_DIR=10, COMMAND_CHANGE_DIR=11
-COMMAND_STREAM=25, COMMAND_NI_STREAM=26, COMMAND_READ_NEXT_CHUNK=27
+COMMAND_STREAM=25, COMMAND_VIDEO_STREAM=26, COMMAND_READ_NEXT_CHUNK=27
 COMMAND_END_TALKING=30, COMMAND_EXIT_TO_MENU=31
 COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PATH=35
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27482 B in release and 30596 B in debug out of 32768 B.
-- Static SRAM usage is 1465 B in release and 1469 B in debug out of 2048 B.
+- Flash usage is 27780 B in release and 30900 B in debug out of 32768 B.
+- Static SRAM usage is 1474 B in release and 1478 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
 
@@ -260,7 +260,7 @@ are already 8.3 (`ELITE.KOA`) round-trip identically.
 - **STATUS_LED**: A7 (NC on PCB — LED is hardware-driven from cartridge 5V rail, always on when powered)
 - **EPROM address lines**: D4-D7 and A0-A3 select the EPROM page. The EPROM drives the C64 data bus when selected. The AVR keeps the page pins configured as outputs.
 - **EXROM glitch prevention**: Set `PORTD |= _BV(PD2)` HIGH *before* `DDRD |= _BV(PD2)` output. Otherwise ~1-2µs LOW glitch causes C64 freeze via ROML assertion.
-- **Transfer paths**: PRG loading uses NMI. WAV uses the INT1 stream and CVD uses polled IO2 blocks.
+- **Transfer paths**: PRG loading uses NMI. WAV and CVD use the INT1 `/IO2` stream; CVD's video mode sends 200-byte chunks, each after a `VIDEO_READY` marker, or `VIDEO_BUSY` while the card is behind.
 - **A5=IRQ, A4=PHI2**: A5 remains reserved. The firmware uses a settling delay and does not currently gate bus changes on PHI2.
 - **Bench hardware caveat**: On the current repeatedly re-seated test unit, intermittent cartridge-edge or module-header contact can mimic boot/reset firmware faults. In addition, a Nano 3.x can still pass ISP write/verify and yet fail in EasySD runtime use; bench testing has already shown one long-used Nano that would no longer bring up the C64 screen in EasySD while another Nano with the same firmware worked correctly. If touching the cartridge changes startup behavior, or if swapping only the Nano changes the result, treat that as hardware integrity first.
 

@@ -1,26 +1,26 @@
 # Next Steps
 
-Working plan, last updated 2026-12-15. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-16. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-14)
+## Status snapshot (measured 2026-12-16)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27482 / 32768 B (83%, 5286 B free) | 1465 / 2048 B (583 B free) |
-| debug | 30596 / 32768 B (93%, 2172 B free) | 1469 / 2048 B (579 B free) |
+| release | 27780 / 32768 B (84%, 4988 B free) | 1474 / 2048 B (574 B free) |
+| debug | 30900 / 32768 B (94%, 1868 B free) | 1478 / 2048 B (570 B free) |
 
 Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
 launcher is embedded in the Nano image. The EPROM code has not changed.
 
 ### PC verification of API v2
 
-The [PC harness](../Tools/harness/README.md) runs 30 scenarios on both firmware
+The [PC harness](../Tools/harness/README.md) runs 31 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 165 B in release and 160 B in debug. The latest
+was 156 B in release and in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -42,8 +42,10 @@ read suppression with RDY low and the shared CIA2/cartridge NMI line.
   Verify recovery with SEL on the board if the error is encountered.
 
 Real hardware: cold boot, menu, directory navigation, PRG loading (again on
-the INT1 firmware, 2026-12-14) and KoalaDisplayer work. WavPlayer and CvdPlayer did not; the PC harness found
-why, and the fixes in section 2b pass there but have not run on a C64 yet.
+the INT1 firmware, 2026-12-14) and KoalaDisplayer work. WavPlayer and the
+5 fps CvdPlayer play since the section 2b fixes (2026-12-16); SID-mode WAV is
+noisy, the limit of 4-bit output. The 15 fps CvdPlayer (section 2d) has not
+run on a C64 yet.
 PetsciiDisplayer was removed from the tree in `41b6a8f` and is not coming back.
 
 ---
@@ -229,6 +231,38 @@ Hardware acceptance: a few PRGs as before; an empty `.PRG` shows the status
 line error; a single-chip Ultimax CRT, if one is at hand. AVENGER.CRT, filed
 in `GEMINI.md` as needing the real Ultimax map, ran with I/O hidden by `$34`:
 worth a retest.
+
+---
+
+## 2d. CVD at 15 pictures per second — PC tests pass, verify on hardware
+
+The 5 fps player took one 400-byte block per PAL frame and copied it into the
+bitmap; most of its time went to that copy and to colour bytes that never
+change. The rewrite (`CvdPlayer.s`, `COMMAND_VIDEO_STREAM`):
+
+- **Format CVD2** (`Tools/cvd_convert.py`): a 200-byte header ("CVD2",
+  pictures per second 5-50, picture count), then 3200 bitmap bytes per 160x80
+  picture, in the order the player stores them. Fixed colours, four greys.
+  15 fps by default; `--fps 12` or `--fps 10` leave the C64 more room.
+- **Firmware:** the `/IO2` vector's video tail queues each next byte from the
+  two 200-byte halves of the stream buffer, a `VIDEO_READY` marker before each
+  chunk, `VIDEO_BUSY` while the card is behind. The main loop refills the
+  halves. The stream ends 300 ms after the last strobe, on SEL or a C64 reset.
+- **C64:** `LDA $80AB / BIT $DF00 / STA / STA`, 18 cycles a byte, straight into
+  one of three bitmaps (VIC banks 0-2). A raster IRQ at line 250 shows the
+  next one on the picture rate's schedule; playback starts with two pictures
+  queued. About 96% of the CPU at 15 fps with the display on. The plugin
+  shrank from 51 KB to 3 KB.
+- **Harness:** `cvd` (SD waits of 0-127 SPI bytes: 15 fps held, also over 40
+  pictures) and `cvd-slow` (waits up to 1023: BUSY markers, pictures late but
+  intact and in order). Every data sector there costs a FAT sector read too,
+  as the test disk has one-sector clusters; 15 fps held at a constant 63 waits
+  a read and slipped at 127.
+
+Hardware acceptance: `BADAPPLE.CVD` at 15 fps plays to its end at an even
+pace, with clean pictures (no torn or shifted rows), and SEL returns to the
+menu. If it stutters, re-encode with `--fps 12` or `--fps 10` and compare:
+that would mean the card answers slower than the harness assumes.
 
 ---
 
