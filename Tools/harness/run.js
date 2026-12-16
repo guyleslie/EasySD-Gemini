@@ -373,6 +373,30 @@ function simulate(scenario, power, expectLoader = false) {
     ram[0x277] = code;
     ram[0xc6] = 1;
   }
+  // Close one CIA1 matrix contact for 100 ms, a short key press, as the
+  // plugins see it without the KERNAL. RUN/STOP 7,7; SPACE 7,4; RETURN 0,1.
+  function tapKey(row, column) {
+    board.c64.key = [row, column];
+    board.run(100);
+    board.c64.key = null;
+  }
+  // A player that opens its session again after its stream: by then the
+  // firmware must have left the stream and hidden the cartridge.
+  function watchSessionAfterStream(startTalking) {
+    const fetch = cpu.onFetch;
+    let seen = false;
+    cpu.onFetch = pc => {
+      if (pc === startTalking && !seen) {
+        seen = true;
+        assert.equal(board.c64.exrom, false, 'Cartridge visible when the player opened its session again');
+      }
+      if (fetch) fetch(pc);
+    };
+    return () => {
+      cpu.onFetch = fetch;
+      assert.ok(seen, 'The player never opened its session again');
+    };
+  }
   const pass = msg => console.log('[OK] ' + msg + ' (' + Math.round(board.ms) + ' ms)');
   if (args.trace) {
     const watch = new Set([0x8009, 0x033c, 0x080e, sym.PROT_Send, sym.SHOW_MEMORY_STATUS]);
@@ -668,6 +692,15 @@ function simulate(scenario, power, expectLoader = false) {
       if (traces) assert.deepEqual(board.traces.slice(traces), [2, 3, 4, 5], 'TRACE markers after ' + via);
       pass(via + ' reloads the menu');
     }
+    // A plugin that asks for the menu itself: COMMAND_EXIT_TO_MENU, then the
+    // same TransferMenu() as a short SEL. Debug firmware: exit, then as SEL.
+    function checkExitToMenu(via) {
+      const traces = board.traces.length, resets = board.resets;
+      assert.ok(board.run(4000, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+      checkPage(0);
+      if (traces) assert.deepEqual(board.traces.slice(traces), [6, 2, 3, 4, 5], 'TRACE markers after ' + via);
+      pass(via + ': the player asked for the menu');
+    }
     if (scenario.startsWith('wav')) {
       const ws = symbols('wavplugin.txt');
       assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'WAV plugin mode selector timeout');
@@ -685,10 +718,11 @@ function simulate(scenario, power, expectLoader = false) {
       board.c64.cia1.onTimerA = () => timers.push(board.c64.cycle);
       assert.ok(board.run(2000, () => at(digimax ? ws.PlayDigimax : ws.PlayRoutine)), 'Playback IRQ never ran');
       // SID mode puts the upper nibble on $D418, DigiMax the whole byte on
-      // $DD01. Past the end of the file the firmware pads with $80.
+      // $DD01. SID mode plays the whole file, counted from its size; the
+      // DigiMax run is cut short by a C64 reset.
       const log = digimax ? board.c64.portB : board.c64.sid;
       const first = log.length;
-      const count = WAV_SAMPLES + 500;
+      const count = digimax ? 500 : WAV_SAMPLES;
       const finish = startStream(digimax ? 'digimax' : 'sid', sound);
       const start = board.c64.cycle;
       assert.ok(board.run(500, () => log.length >= first + count), 'Playback stopped after ' + (log.length - first));
@@ -699,8 +733,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(timers.length, count, 'CIA1 Timer A underflows');
       const gaps = [], latencies = [];
       out.forEach(([cycle, ...w], i) => {
-        const sample = i < sound.length ? sound[i] : 0x80;
-        assert.equal(w.at(-1), sample >> (digimax ? 0 : 4), 'DAC sample ' + i);
+        assert.equal(w.at(-1), sound[i] >> (digimax ? 0 : 4), 'DAC sample ' + i);
         assert.equal(timers[i] - timers[0], i * 90, 'Timer A drift at sample ' + i);
         latencies.push(cycle - timers[i]);
         if (i) gaps.push(cycle - out[i - 1][0]);
@@ -710,8 +743,7 @@ function simulate(scenario, power, expectLoader = false) {
         ', first IRQ entry after ' + (start - timers[0]) + ' cycles');
       assert.ok(latencies.every(t => t >= 0 && t < 90), 'Timer to DAC latency ' + range(latencies));
       assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + range(gaps));
-      pass(count + ' samples exact at 90 cycles including $80 padding, DAC periods ' +
-        range(gaps) + ' cycles, ' + timing);
+      pass(count + ' samples exact at 90 cycles, DAC periods ' + range(gaps) + ' cycles, ' + timing);
       if (digimax) {
         // The C64 reset button: the cartridge must be hidden before the KERNAL looks.
         const traces = board.traces.length;
@@ -721,14 +753,20 @@ function simulate(scenario, power, expectLoader = false) {
         if (traces) assert.deepEqual(board.traces.slice(traces), [9], 'TRACE markers after the C64 reset');
         pass('C64 reset during playback returns to BASIC');
       } else {
-        checkSelToMenu('SEL during playback');
+        // After the last sample the player stops its timer, waits out the
+        // firmware's stream timeout, closes the file and asks for the menu.
+        const session = watchSessionAfterStream(ws.PROT_StartTalking);
+        checkExitToMenu('End of ' + media);
+        session();
       }
       return board.nmi;
     }
     if (scenario.startsWith('cvd')) {
       const cs = symbols('cvdplugin.txt');
       const slow = scenario === 'cvd-slow';
-      let finish, shown, irqs = 0;
+      // The menu lives at the same addresses until the launch reset.
+      const plugin = board.resets + 1;
+      let finish, shown, border, opened = true, irqs = 0;
       const checkDisplay = watchCvdDisplay(board, video, !slow);
       const fetch = cpu.onFetch;
       cpu.onFetch = pc => {
@@ -743,22 +781,22 @@ function simulate(scenario, power, expectLoader = false) {
           if (slow) assert.ok(/ [1-9]\d* BUSY/.test(timing), 'No BUSY markers: ' + timing);
           pass(timing);
           finish = null;
+          border = board.c64.io[0x20] & 15;
         }
+        if (pc === cs.ERROR_OPENING_FILE && board.resets === plugin) opened = false;
         if (fetch) fetch(pc);
       };
-      const done = () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT);
-      assert.ok(board.run(slow ? 20000 : 15000, done), 'CVD playback timeout');
+      assert.ok(board.run(slow ? 20000 : 15000, () => border !== undefined || !opened), 'CVD playback timeout');
       cpu.onFetch = fetch;
-      assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open ' + media);
+      assert.ok(opened, 'CVD plugin could not open ' + media);
       assert.equal(finish, null, 'CVD timing checks did not finish');
-      assert.equal(board.c64.io[0x20] & 15, 0, 'CVD border (red: header refused)');
+      assert.equal(border, 0, 'CVD border (red: header refused)');
       assert.ok(irqs > 0, 'No CVD raster IRQ');
       pass(CVD_PICTURES + ' byte-exact pictures in turn in three VIC banks, ' + shown +
         (slow ? ', held back by BUSY' : ', on the ' + CVD_FPS + ' fps schedule') + ', player at its end');
-      // The stream is closed; the cartridge must be hidden again.
-      board.run(500);
-      assert.equal(board.c64.exrom, false, 'Cartridge visible after the video stream');
-      checkSelToMenu('SEL after playback');
+      const session = watchSessionAfterStream(cs.PROT_StartTalking);
+      checkExitToMenu('End of ' + media);
+      session();
       return board.nmi;
     }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
@@ -934,6 +972,17 @@ function simulate(scenario, power, expectLoader = false) {
         checkDir(RETURN_DIR, names);
         pass(via + ': menu back in ' + RETURN_DIR);
       }
+      // A plugin that asks for the menu itself, after press(). A key already
+      // down when the plugin starts counts only after it went up, so press
+      // a little later, as a user would.
+      function pluginBack(via, press, ms = 4000) {
+        const resets = board.resets;
+        board.run(100);
+        press();
+        assert.ok(board.run(ms, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+        checkDir(RETURN_DIR, names);
+        pass(via + ': menu back in ' + RETURN_DIR);
+      }
       // Two levels down by long names, which the firmware walks again from
       // the root on every return.
       select('Media Files');
@@ -947,13 +996,15 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(ram[0xc100], 1);
       selBack('SEL after TEST01.PRG');
       const ks = symbols('koaplugin.txt');
-      launch('PICTURE.PRG', () => at(ks.MAIN + 6));
+      launch('PICTURE.PRG', () => at(ks.SHOWN));
       assert.ok(ram.subarray(0x2000, 0x3f40).equals(PICTURE.subarray(2, 8002)), 'Koala bitmap mismatch');
       assert.ok(ram.subarray(0x400, 0x7e8).equals(PICTURE.subarray(8002, 9002)), 'Koala screen mismatch');
       assert.ok(board.c64.io.subarray(0x800, 0xbe8).equals(PICTURE.subarray(9002, 10002).map(b => b & 15)),
         'Koala colour RAM mismatch');
       assert.equal(board.c64.io[0x21] & 15, PICTURE[10002] & 15, 'Koala background');
       selBack('SEL after PICTURE.PRG');
+      launch('PICTURE.PRG', () => at(ks.SHOWN));
+      pluginBack('RUN/STOP on PICTURE.PRG', () => tapKey(7, 7));
       // The plugins get the media path from the menu and open it themselves.
       const ws = symbols('wavplugin.txt');
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
@@ -967,10 +1018,19 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(out.length, 500, 'Playback stopped after ' + out.length + ' samples');
       out.forEach(([, , value], i) => assert.equal(value, sound[i] >> 4, 'Sample ' + i));
       selBack('SEL during SOUND.WAV playback');
+      launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
+      key(13);
+      assert.ok(board.run(2000, () => at(ws.PLAYING)), 'WAV playback loop never ran');
+      board.run(50);
+      pluginBack('SPACE during SOUND.WAV playback', () => tapKey(7, 4));
+      launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
+      pluginBack('RUN/STOP in the WAV mode selector', () => key(3));
       const cs = symbols('cvdplugin.txt');
-      launch('VIDEO.CVD', () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT), 15000);
-      assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open its media');
-      selBack('SEL after VIDEO.CVD');
+      launch('VIDEO.CVD', () => at(cs.CVD_DONE) || at(cs.ERROR_OPENING_FILE), 15000);
+      assert.ok(at(cs.CVD_DONE), 'CVD plugin could not open its media');
+      pluginBack('End of VIDEO.CVD', () => {});
+      launch('VIDEO.CVD', () => at(cs.RECEIVED), 15000);
+      pluginBack('RETURN during VIDEO.CVD playback', () => tapKey(0, 1));
       board.press(1200);
       board.run(3000);
       checkBasic();
