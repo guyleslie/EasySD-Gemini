@@ -26,7 +26,9 @@ Modes:
 
     --mode sid → 10947 Hz mono, 4-bit value stored in upper nibble of each byte.
                  Processing: HP filter (80 Hz, removes DC offset / start-stop pops),
-                 loudness normalisation, TPDF dithering, 50ms fade-in/out.
+                 loudness normalisation, rounding to 16 levels, 50ms fade-in/out.
+                 --dither adds +-1 LSB TPDF dither: no granular distortion on
+                 quiet passages, but a steady hiss at 16 levels.
                  WavPlayer reads: LDA SHIFT4BIT,Y  (SHIFT4BIT[n] = n >> 4)
                  so the 4-bit sample is in the upper nibble: byte = (value << 4).
                  Also works with DigiMax in compat mode — DAC accuracy is 4-bit.
@@ -104,7 +106,8 @@ def convert_with_ffmpeg(input_path: str, sample_rate: int, channels: int = 1) ->
     return _run_ffmpeg(cmd)
 
 
-def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE) -> bytes:
+def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
+                          dither: bool = False) -> bytes:
     """Decode and process audio for SID 4-bit playback (PLAYTYPE_ONLYSID).
 
     WavPlayer reads the byte from IO2 and does:
@@ -117,8 +120,10 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE) -
       1. ffmpeg: resample to 10947 Hz mono, HP filter at 80 Hz (removes DC
          offset — prevents audible pop on play/stop), dynaudnorm for full
          4-bit dynamic range.
-      2. TPDF dithering in Python before 4-bit quantisation, reducing perceived
-         quantisation noise from 16-step resolution.
+      2. Rounding to 16 levels; with dither=True, +-1 LSB TPDF dither first.
+         At 4 bits that dither is a steady hiss, louder than the rounding
+         error it decorrelates (on a C64 SID it was heard as constant
+         sizzling), so it is off by default.
       3. 50 ms fade-in / fade-out to mid-scale (value=8) to eliminate any
          remaining start/stop transient.
       4. Store as (4bit_value << 4) — lower nibble always zero.
@@ -150,17 +155,17 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE) -
         peak = 1
     scale = 0.95 / peak
 
-    # TPDF dither + quantise to 4 bits + store in upper nibble.
-    # TPDF = the difference of two independent uniform randoms → triangular
-    # distribution, ±1 LSB. It is added on the 0..15 scale, where 1 LSB = 1.0.
+    # Optional TPDF dither, then quantise to 4 bits and store in the upper
+    # nibble. TPDF = the difference of two independent uniform randoms →
+    # triangular distribution, ±1 LSB, added on the 0..15 scale (1 LSB = 1.0).
     fade_len = min(int(sample_rate * 0.05), n // 4)   # 50 ms in samples
     output = bytearray(n)
     rand = random.random
 
     for i, s in enumerate(samples):
         f = s * scale                                 # -0.95 … +0.95
-        dither = rand() - rand()                      # TPDF, ±1 LSB at 4-bit
-        val = int((f + 1.0) * 7.5 + dither + 0.5)   # float → 0 … 15
+        noise = rand() - rand() if dither else 0.0   # TPDF, ±1 LSB at 4-bit
+        val = int((f + 1.0) * 7.5 + noise + 0.5)    # float → 0 … 15
         val = max(0, min(15, val))
 
         # Fade-in: ramp from mid-scale (8) to full amplitude
@@ -187,10 +192,15 @@ def main() -> None:
         '--mode', choices=['sid'], default=None,
         help=(
             'sid = 10947 Hz mono, 4-bit value in upper nibble '
-            '(HP filter + TPDF dither + fade-in/out). '
+            '(HP filter + loudness normalisation + fade-in/out). '
             'Default (omit --mode): 10947 Hz mono, plain 8-bit unsigned PCM '
             'for DigiMax or basic SID use.'
         ),
+    )
+    parser.add_argument(
+        '--dither', action='store_true',
+        help='sid mode only: add +-1 LSB TPDF dither before the 4-bit rounding '
+             '(less distortion on quiet passages, a steady hiss instead)',
     )
     args = parser.parse_args()
 
@@ -203,9 +213,10 @@ def main() -> None:
     if args.mode == 'sid':
         print(
             f"Converting '{args.input}' -> '{args.output}'  "
-            f"[SID 4-bit: HP filter + TPDF dither + fade, {sample_rate} Hz mono] …"
+            f"[SID 4-bit: HP filter + {'TPDF dither + ' if args.dither else ''}fade, "
+            f"{sample_rate} Hz mono] …"
         )
-        pcm_data = convert_sid_optimized(args.input, sample_rate)
+        pcm_data = convert_sid_optimized(args.input, sample_rate, args.dither)
         channels = 1
     else:
         print(
