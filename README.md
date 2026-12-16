@@ -18,6 +18,7 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 - FAT16 / FAT32, any SD card capacity, long filenames supported
 - C64 boots normally to BASIC
 - Short press MENU/RESET (SEL) button → open menu, in the folder the last program or media file was started from; long press → return to BASIC
+- Pictures, sound and video go back to the menu on RUN/STOP, SPACE or RETURN, and sound and video also at their end
 
 ---
 

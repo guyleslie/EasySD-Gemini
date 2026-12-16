@@ -24,7 +24,7 @@ Most plugins only need `CartLibStream.s`. Do NOT include multiple levels — it 
 ### 2. Macro Tiers — Critical Distinction
 
 **Tier 1 — `SystemMacros.s`** (auto-included via CartLib.s line 16):
-- `#SETBANK`, `#WAITFOR`, `#WAITVALUE`, `#SAVEREGS`/`#RESTOREREGS`, `#READCART`, `#READCART_MODULATED`
+- `#SETBANK`, `#WAITFOR`, `#WAITVALUE`, `#SAVEREGS`/`#RESTOREREGS`, `#READCART`, `#READCART_MODULATED`, `#EXITKEY_INIT`/`#EXITKEY_POLL` (RUN/STOP, SPACE, RETURN from the CIA1 matrix)
 - Forward-referenceable: plugins can use them before CartLibStream.s is included (multi-pass assembly)
 - 64tass macros ARE forward-referenceable in practice (verified)
 
@@ -56,7 +56,7 @@ Plugin-specific temporaries: use `$FB-$FE` range carefully. These are documented
 
 ### 5. Plugin Conventions
 - Entry: save VIC + CPU state (`SAVESTATE` pattern)
-- Exit: `JSR PROT_ExitToMenu`
+- Exit: `JSR PROT_ExitToMenu` inside a session (`PROT_StartTalking` first after a stream; never after `PROT_EndTalking`). The media plugins leave on RUN/STOP, SPACE or RETURN and at the end of their media.
 - Error handling: `ERROR_GATE` macro after file operations
 - File loading: `LoadFileBySize` (via CartLibHi.s)
 - Audio streaming: `JSR PROT_Stream` call (SafeStream dead abstraction was removed; `IRQ_Stream` only in `_archive/`)
@@ -168,7 +168,7 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27700 B in release and 30774 B in debug out of 32768 B.
+- Flash usage is 27692 B in release and 30738 B in debug out of 32768 B.
 - Static SRAM usage is 1470 B in release and 1474 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.

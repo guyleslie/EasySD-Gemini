@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-16. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27700 / 32768 B (84%, 5068 B free) | 1470 / 2048 B (578 B free) |
-| debug | 30774 / 32768 B (93%, 1994 B free) | 1474 / 2048 B (574 B free) |
+| release | 27692 / 32768 B (84%, 5076 B free) | 1470 / 2048 B (578 B free) |
+| debug | 30738 / 32768 B (93%, 2030 B free) | 1474 / 2048 B (574 B free) |
 
 Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
 launcher is embedded in the Nano image. The EPROM code has not changed.
@@ -43,9 +43,9 @@ read suppression with RDY low and the shared CIA2/cartridge NMI line.
 
 Real hardware: cold boot, menu, directory navigation, PRG loading (again on
 the INT1 firmware, 2026-12-14) and KoalaDisplayer work. WavPlayer and the
-5 fps CvdPlayer play since the section 2b fixes (2026-12-16); SID-mode WAV is
-noisy, the limit of 4-bit output. The 15 fps CvdPlayer (section 2d) has not
-run on a C64 yet.
+CvdPlayer play since the section 2b fixes; SID-mode WAV is noisy, the limit of
+4-bit output, which the SID 8-bit mode (section 2g) is to replace. The 15 fps CvdPlayer (section 2d) and Koala pictures saved as
+PRGs (section 2e) work on the C64 (2026-12-16).
 PetsciiDisplayer was removed from the tree in `41b6a8f` and is not coming back.
 
 ---
@@ -234,7 +234,7 @@ worth a retest.
 
 ---
 
-## 2d. CVD at 15 pictures per second — PC tests pass, verify on hardware
+## 2d. CVD at 15 pictures per second — DONE, works on hardware (2026-12-16)
 
 The 5 fps player took one 400-byte block per PAL frame and copied it into the
 bitmap; most of its time went to that copy and to colour bytes that never
@@ -266,7 +266,7 @@ that would mean the card answers slower than the harness assumes.
 
 ---
 
-## 2e. Koala pictures as PRGs — PC tests pass, verify on hardware
+## 2e. Koala pictures as PRGs — DONE, works on hardware (2026-12-16)
 
 Koala Painter pictures came onto the card as PRGs and had to be renamed to
 `.KOA` by hand. The firmware now tells them apart: a PRG of exactly 10003
@@ -287,6 +287,95 @@ refuses `BADPIC.KOA` in the menu and names the missing `KOAPLUGIN.PRG` for
 
 Hardware acceptance: each picture in `KOALA PAINTER` shows correctly, SEL
 returns to the folder, and the PRGs in `PRG` still start as programs.
+
+---
+
+## 2f. Leaving the plugins with a key — PC tests pass, verify on hardware
+
+Pictures, sound and video needed SEL to get back to the menu. Now
+RUN/STOP, SPACE or RETURN does it (`#EXITKEY_INIT`/`#EXITKEY_POLL` in
+`SystemMacros.s`): the plugin opens a session if it has none, closes its
+file and sends `COMMAND_EXIT_TO_MENU`, and the firmware's `TransferMenu()`
+opens the menu in the folder of the launch, as a short SEL does.
+
+- The keys come straight from the CIA1 matrix. Rows 0 and 7 stay selected,
+  so a poll without a key is one `$DC01` read, 19 cycles. A key already down
+  when the plugin starts (the RETURN that launched it) counts only once it
+  has been up. A joystick in port 1 and the other keys on the same columns
+  (F1, CRSR DOWN, the left arrow) are ignored.
+- Koala: the viewer polls while the picture is up. It now carries the
+  protocol library (1.1 KB instead of 196 B), so the firmware reads it from
+  the card during the burst instead of a 206-byte RAM buffer, and listens
+  for its session after the launch.
+- WAV: the main loop stays a JMP to itself, so every sample IRQ still
+  starts 0-2 cycles after the timer (DAC periods 88-91 cycles, as before).
+  The player takes the sample count from the file size
+  (`PROT_GetInfoForFile`) and the IRQ counts it down (8 cycles of its 90).
+  Every 256 samples (23 ms) it points the JMP at the key check, after the
+  last sample at the stop, so playback ends with the last sample instead of
+  the firmware's `$80` padding and the menu comes back. The stop turns the
+  ROML back on (`$01=$37`): playback runs with the KERNAL and ROML off, and
+  the protocol replies would otherwise be read from RAM. RUN/STOP also
+  leaves the mode selector.
+- CVD: the player polls only while it waits for a free bitmap, time it has
+  to spare, or once a picture when it never waits; the raster IRQ is
+  unchanged. After the last picture it goes back to the menu, and two
+  seconds after a file that is not CVD2 (red border).
+- Fix: the CVD player's open-error path sent `PROT_EndTalking` before
+  `PROT_ExitToMenu`, so the firmware ignored the request and only SEL helped.
+
+Harness: `wav` plays the whole file and returns by itself; `cvd` and
+`cvd-slow` return after the last picture; `return-dir` leaves the picture
+with RUN/STOP, the sound with SPACE, the WAV mode selector with RUN/STOP and
+the video with RETURN, each back in `/Media Files/Second Level`.
+
+Hardware acceptance: the three keys on a picture, during a WAV in both modes
+and during a CVD; a WAV and a CVD played to the end; SEL still works.
+
+---
+
+## 2g. 8-bit WAV on a plain SID — PC tests pass, verify on hardware
+
+The SID mode wrote the sample's upper nibble to the master volume: 16
+levels, ~16 dB SINAD on a sine, heard as constant fizzing. The new default
+mode, SID 8-BIT, uses Pex 'Mahoney' Tufvesson's technique from Musik
+Run/Stop (2014): every voice held at its pulse level by the test bit, the
+filter wide open with voices 1 and 2 through it. The filter's gain is close
+to -1 but not quite, so one `$D418` byte (filter modes, voice 3 off,
+volume) selects from about 250 output levels. His measured tables
+(`EasySD/Plugins/WavPlayer/MahoneyTables.s`, from his public measurement
+package, free to use) map each sample to that byte.
+
+- The IRQ handler is the 4-bit one: `D418_TABLE[sample]` to `$D418`, a
+  page-aligned table, so the cost and the 90-cycle timing do not change.
+  `SID8_Init` sets the voices up and copies the table; SID 4-BIT fills the
+  same page with `n >> 4`.
+- Tables: the 6581's 88 % amplitude one (the full one cuts the lowest 19
+  values off at the chip's bottom level) and the 8580's full one. Through
+  Mahoney's averaged amplitude measurements a sine comes out at ~33 dB
+  SINAD on either chip; single chips differ by about 1.6 steps of 256.
+- `DETECT_SID` tells the chips apart when the file is open, with the display
+  and IRQs off: voice 3's sawtooth is started from the test bit and OSC3
+  (`$D41B`) read 4 cycles later, `$01` on a 6581 and `$00` on an 8580, whose
+  OSC3 lags a cycle (reSID; the 1541 Ultimate's SID player and SIDDetector-II
+  use the same test). Anything else three times: a 6581. The mode selector
+  shows the result: `SID 8-BIT (6581)` or `(8580)`. FPGA SIDs (UltiSID) are
+  known to answer 6581 in 8580 mode; SwinSID/ARMSID may not reproduce the
+  filter imperfections at all, for which SID 4-BIT stays.
+- Mode selector: SID 8-BIT, SID 4-BIT, DIGIMAX; UP and DOWN wrap.
+- Converter: `wavtoeasysd.py --mode sid8` processes as `--mode sid` (80 Hz
+  high-pass, compression, the loudest 0.5 % clipped, fades) at 256 levels.
+  Such a file also suits DigiMax.
+
+Harness: the C64 model returns OSC3 for this test, the 8580 a cycle later.
+`wav` runs an 8580: the selector line, the SID setup registers and all 3000
+`$D418` values from the 8580 table; `return-dir` checks 500 values from the
+6581 table; `long-names` plays SID 4-BIT; `wav-digimax` reaches DIGIMAX with
+UP.
+
+Hardware acceptance: the detected model on the selector matches the chip;
+`BAU SID.WAV` and `FOREVER SID.WAV` (made with `--mode sid8`) sound clearly
+cleaner than in SID 4-BIT; no clicks or level jumps in quiet passages.
 
 ---
 
