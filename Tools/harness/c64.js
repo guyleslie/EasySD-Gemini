@@ -125,6 +125,11 @@ export class C64 {
     this.key = null;        // one closed CIA1 matrix contact, [PA bit, PB bit]
     this.badlines = true;
     this.sid = [];          // [cycle, register, value] for every SID write
+    // OSC3 ($D41B) for the WAV player's SID test: voice 3's sawtooth, counted
+    // from the write that released its test bit, the 8580 one cycle later
+    // (reSID wave.h). Nothing else of the SID is modelled.
+    this.sidModel = '6581';
+    this.osc3Start = null;
     this.portB = [];        // [cycle, value] for every CIA2 port B write
     this.reset();
   }
@@ -189,6 +194,13 @@ export class C64 {
     return (this.ram[1] | ~this.ram[0]) & 7;
   }
 
+  osc3() {
+    if (this.osc3Start === null || !(this.io[0x412] & 0x20)) return 0;
+    const cycles = Math.max(0, this.cycle - this.osc3Start - (this.sidModel === '8580' ? 1 : 0));
+    const frequency = this.io[0x40e] | (this.io[0x40f] << 8);
+    return Math.floor(cycles * frequency / 65536) & 255;
+  }
+
   read(addr) {
     if (addr < 0x8000) return addr === 1 ? (this.ram[1] & 0xf8) | this.bank : this.ram[addr];
     const bank = this.bank;
@@ -210,6 +222,7 @@ export class C64 {
         default: return this.io[addr & 63];
       }
     }
+    if (addr < 0xd800 && (addr & 31) === 0x1b) return this.osc3();
     if (addr >= 0xdc00 && addr < 0xde00) {
       const base = addr & 0xff00, reg = addr & 15, cia = base === 0xdc00 ? this.cia1 : this.cia2;
       if (reg < 2) {
@@ -255,6 +268,8 @@ export class C64 {
     }
     if (addr < 0xd800) {
       this.sid.push([this.cycle, addr & 31, value]);
+      if ((addr & 31) === 0x12) this.osc3Start = value & 8 ? null
+        : this.io[0x412] & 8 ? this.cycle : this.osc3Start;
       this.io[0x400 | (addr & 31)] = value;
       return;
     }

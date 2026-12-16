@@ -305,6 +305,8 @@ function simulate(scenario, power, expectLoader = false) {
   if (scenario === 'read-timeout') card.silentSectors.add(dataStart + 10);
   const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']), power);
   const { ram, cpu } = board.c64;
+  // The WAV player tells the two SIDs apart: wav runs an 8580, the rest a 6581.
+  if (scenario === 'wav') board.c64.sidModel = '8580';
   if (power.dirtyRam) {
     // Reproducible, non-zero power-up contents. Leave both CPUs' I/O
     // registers alone, including the 6510 port at $00/$01.
@@ -352,6 +354,15 @@ function simulate(scenario, power, expectLoader = false) {
     // SEL presses that start inside the firmware's post-action guard are ignored.
     board.run(300);
     return screen.split('\n').find(line => line.includes('ERROR 0')).trim();
+  }
+  // The WAV player's SID 8-bit mode: the model it detected, shown in the mode
+  // selector, and the table it plays from: Mahoney's for that model.
+  function sid8(ws, model) {
+    board.run(50);              // the selector draws its lines
+    assert.equal(ram[ws.SID8580], model === '8580' ? 1 : 0, 'SID model detected');
+    assert.equal(screenText(ram, 3).trim(), 'SID 8-BIT (' + model + ')', 'Mode selector line');
+    const table = ram.slice(ws['TABLE_' + model], ws['TABLE_' + model] + 256);
+    return sample => table[sample];
   }
   function keyWait(code, ms = 1500) {
     key(code);
@@ -656,6 +667,8 @@ function simulate(scenario, power, expectLoader = false) {
       const ws = symbols('wavplugin.txt');
       assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'Long WAV launch timeout');
       assert.equal(path(ws.MEDIAPATH_BUF), '/' + longWav);
+      key(0x11);                // SID 4-BIT, the second item
+      assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
       key(13);
       assert.ok(board.run(3500, () => at(ws.PlayRoutine)), 'Long WAV open timeout');
       const first = board.c64.sid.length;
@@ -708,18 +721,28 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(path, '/' + media);
       pass('WAVPLUGIN.PRG running, media ' + path);
       const digimax = scenario === 'wav-digimax';
+      const dac = digimax ? sample => sample : sid8(ws, '8580');
       if (digimax) {
-        key(0x11);
+        key(0x91);              // up from the first item wraps to DIGIMAX
         assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
       }
       key(13);
       assert.ok(board.run(2000, () => at(ws.SetupInterrupt)), 'No WAV timer setup');
+      if (!digimax) {
+        // Mahoney's setup: test-bit pulse voices with full envelopes, the
+        // filter wide open, voices 1 and 2 through it.
+        const reg = r => board.c64.io[0x400 | r];
+        for (const v of [0, 7, 14]) {
+          assert.deepEqual([reg(v + 4), reg(v + 5), reg(v + 6)], [0x49, 0x0f, 0xff], 'Voice ' + (v / 7 + 1));
+        }
+        assert.deepEqual([reg(0x15), reg(0x16), reg(0x17)], [0xff, 0xff, 0x03], 'Filter setup');
+      }
       const timers = [];
       board.c64.cia1.onTimerA = () => timers.push(board.c64.cycle);
       assert.ok(board.run(2000, () => at(digimax ? ws.PlayDigimax : ws.PlayRoutine)), 'Playback IRQ never ran');
-      // SID mode puts the upper nibble on $D418, DigiMax the whole byte on
-      // $DD01. SID mode plays the whole file, counted from its size; the
-      // DigiMax run is cut short by a C64 reset.
+      // SID 8-bit mode puts Mahoney's 8580 value on $D418, DigiMax the whole
+      // byte on $DD01. SID mode plays the whole file, counted from its size;
+      // the DigiMax run is cut short by a C64 reset.
       const log = digimax ? board.c64.portB : board.c64.sid;
       const first = log.length;
       const count = digimax ? 500 : WAV_SAMPLES;
@@ -733,7 +756,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(timers.length, count, 'CIA1 Timer A underflows');
       const gaps = [], latencies = [];
       out.forEach(([cycle, ...w], i) => {
-        assert.equal(w.at(-1), sound[i] >> (digimax ? 0 : 4), 'DAC sample ' + i);
+        assert.equal(w.at(-1), dac(sound[i]), 'DAC sample ' + i);
         assert.equal(timers[i] - timers[0], i * 90, 'Timer A drift at sample ' + i);
         latencies.push(cycle - timers[i]);
         if (i) gaps.push(cycle - out[i - 1][0]);
@@ -743,7 +766,8 @@ function simulate(scenario, power, expectLoader = false) {
         ', first IRQ entry after ' + (start - timers[0]) + ' cycles');
       assert.ok(latencies.every(t => t >= 0 && t < 90), 'Timer to DAC latency ' + range(latencies));
       assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + range(gaps));
-      pass(count + ' samples exact at 90 cycles, DAC periods ' + range(gaps) + ' cycles, ' + timing);
+      pass(count + (digimax ? ' samples exact' : ' SID 8-bit samples exact on an 8580') +
+        ' at 90 cycles, DAC periods ' + range(gaps) + ' cycles, ' + timing);
       if (digimax) {
         // The C64 reset button: the cartridge must be hidden before the KERNAL looks.
         const traces = board.traces.length;
@@ -1010,13 +1034,14 @@ function simulate(scenario, power, expectLoader = false) {
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       assert.equal(ram.toString('latin1', ws.MEDIAPATH_BUF, ws.MEDIAPATH_BUF + 64).split('\0')[0],
         RETURN_DIR + '/SOUND.WAV');
+      const dac = sid8(ws, '6581');
       key(13);
       assert.ok(board.run(2000, () => at(ws.PlayRoutine)), 'Playback IRQ never ran');
       const first = board.c64.sid.length;
       board.run(600 * 90 / 985.248);
       const out = board.c64.sid.slice(first).filter(w => w[1] === 0x18).slice(0, 500);
       assert.equal(out.length, 500, 'Playback stopped after ' + out.length + ' samples');
-      out.forEach(([, , value], i) => assert.equal(value, sound[i] >> 4, 'Sample ' + i));
+      out.forEach(([, , value], i) => assert.equal(value, dac(sound[i]), 'Sample ' + i));
       selBack('SEL during SOUND.WAV playback');
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       key(13);
