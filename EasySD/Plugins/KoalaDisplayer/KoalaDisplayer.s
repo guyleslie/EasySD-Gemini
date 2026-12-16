@@ -1,6 +1,9 @@
 ; KOALA displayer plugin.
-; Runtime contract: AVR preloads the 10001-byte Koala payload to $2000
-; and this PRG payload to $C000, then launches $C000.
+; Runtime contract: the firmware loads a Koala PRG's 10001 picture bytes to
+; $2000 and this PRG to $C000 in one transfer, then starts it at $C000.
+; It listens for a plugin session afterwards: RUN/STOP, SPACE or RETURN on
+; the picture asks for the menu (COMMAND_EXIT_TO_MENU), which resets the C64
+; into it like a short SEL.
 
 .enc "screen"
 
@@ -8,40 +11,18 @@
 	JMP MAIN
 
 MAIN
-	JSR INIT
-	JSR VIEWKOALA
-	JMP *
-
-INIT
+	SEI
 	CLD
-	LDA #$00
-	STA $D020
-	LDA #$0B
-	STA $D021
-	JSR INITPC
 	JSR DISABLEINTERRUPTS
-	JSR KILLCIA
-	RTS
-
-INITPC
-	LDX #$00
-	LDA #$0F
-CBL
-	STA $D800,X
-	STA $D900,X
-	STA $DA00,X
-	STA $DB00,X
-	INX
-	BNE CBL
-	RTS
-
-KILLCIA
-	LDY #$7F
-	STY $DC0D
-	STY $DD0D
-	LDA $DC0D
-	LDA $DD0D
-	RTS
+	JSR VIEWKOALA
+	#EXITKEY_INIT EXITKEY_WORK
+SHOWN					; the picture is up
+	#EXITKEY_POLL EXITKEY_WORK
+	BCC SHOWN
+	JSR PROT_StartTalking
+	JSR PROT_ExitToMenu
+EXIT_HALT
+	JMP EXIT_HALT			; the firmware resets the C64
 
 DISABLEINTERRUPTS
 	LDY #$7F
@@ -110,3 +91,15 @@ FORCEIO
 	LDA #$37
 	STA $01
 	RTS
+
+EXITKEY_WORK
+	.fill 3, 0
+
+.include "../../Loader/CartLibStream.s"
+
+KOA_CODE_END
+
+; The firmware sends at most $1000 bytes: $C000-$CFFF, below the I/O area.
+.if KOA_CODE_END > $D000
+	.error "KOAPLUGIN.PRG runs into $D000"
+.endif

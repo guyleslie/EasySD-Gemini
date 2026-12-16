@@ -9,13 +9,18 @@
 ; MODULATION_ADDRESS ($DF00), data read from ROML at CARTRIDGE_BANK_VALUE ($80AB).
 ; PAL CIA1 Timer A reload=89 -> 985248/90 = 10947 Hz ~= 11kHz.
 ;
-; Exit: SEL button resets the C64, returning to EasySD menu.
+; Exit: playback ends with the last sample, or on RUN/STOP, SPACE or RETURN
+;       (RUN/STOP also in the mode selector): the player closes the file and
+;       asks for the menu (PROT_ExitToMenu), which resets the C64 into it.
+;       SEL does the same from the firmware side.
 ;       On file-open error: PROT_ExitToMenu is called directly.
 
 .enc "screen"    ; all .text literals use C64 screen codes
 
 ; ---- Plugin-local zero page ----
 PLAYTYPE        = $A3           ; 0=SID 4-bit, 1=DigiMax 8-bit
+; $8B-$8E are free for plugins (CartZpMap.inc).
+LEFT            = $8B           ; 3 bytes: samples left, see COUNT_SAMPLES
 
 ; ---- Constants ----
 PLAYTYPE_ONLYSID  = 0
@@ -40,7 +45,7 @@ PETGLPLUGINREAD                 ; standard plugin entry label
 ; ============================================================
 MAIN:
         JSR SAVESTATE           ; save VIC / $01 / $DD00 state
-        JSR INIT                ; clear screen, disable IRQs, build SHIFT4BIT
+        JSR INIT                ; clear screen, disable IRQs
         JSR PROT_StartTalking   ; initialise cartridge communication
 
         #LOADMEDIAPATH MEDIAPATH_BUF    ; recover path from $FF00 shadow
@@ -55,8 +60,15 @@ MAIN:
 
         LDX #01
         JSR PROT_OpenFile
-        BCC OPENINGCONT
+        BCC OPENED
         JMP ERROR_OPENING_FILE
+
+OPENED:
+        #GETFILEINFO INFOBUF    ; the file size, for the sample count
+        BCS LEAVE_TO_MENU
+        JSR COUNT_SAMPLES
+        BCS LEAVE_TO_MENU       ; no samples after the header
+        JSR PREPARESHIFTBIT     ; over the info page, which is no longer needed
 
 OPENINGCONT:
         JSR PROT_EnableDisplay
@@ -110,12 +122,118 @@ STREAMFILE:
         LDY #$80
         JSR PROT_Stream
 
+        #EXITKEY_INIT EXITKEY_WORK
         JSR SETUPMUSICTRANSFER  ; install IRQ handler, start CIA1, CLI
 
-        ; CPU spins here forever.
-        ; Playback runs entirely inside the CIA1 Timer A IRQ handler.
-        ; To stop: press SEL -- the C64 resets and returns to the EasySD menu.
-        JMP *
+        ; Playback runs in the CIA1 Timer A IRQ handler. The main loop is a
+        ; JMP to itself, so the IRQ always starts 0-2 cycles after the timer
+        ; and the samples come out evenly spaced. Every 256 samples (23 ms) the
+        ; handler points the JMP at KEYCHECK, after the last one at
+        ; STOP_PLAYBACK (COUNTSAMPLE). SEL also ends playback, from the firmware.
+PLAYING:
+        JMP PLAYING
+
+KEYCHECK:
+        LDA #<PLAYING           ; wait again first: the handler points the
+        STA PLAYING + 1         ; JMP elsewhere only 256 samples from now
+        #EXITKEY_POLL EXITKEY_WORK
+        BCC PLAYING
+
+STOP_PLAYBACK:
+        SEI
+        #SETBANK PP_CONFIG_DEFAULT      ; ROML for the protocol replies
+        LDA #$7F
+        STA CIA_1_BASE + CIA_INT_MASK   ; no more Timer A IRQs
+        LDA #$00
+        STA CIA_1_BASE + CIA_TIMER_A_CTRL
+        STA $D418                       ; SID volume off
+        LDA CIA_1_BASE + CIA_INT_MASK   ; drop one already latched
+        ; The firmware leaves the stream STREAM_TIMEOUT_MS (100 ms) after the
+        ; last strobe and listens again. Wait 200 ms, then open a session.
+        LDX #10
+        JSR WAITFRAMES
+        JSR PROT_StartTalking
+        ; fall through
+
+; ============================================================
+; LEAVE_TO_MENU — with a session open and no stream running: close the
+; file and ask for the menu, which resets the C64 into it.
+; ============================================================
+LEAVE_TO_MENU:
+        JSR PROT_CloseFile
+        JSR PROT_ExitToMenu
+LEAVE_HALT:
+        JMP LEAVE_HALT
+
+.if (KEYCHECK >> 8) != (PLAYING >> 8) || (STOP_PLAYBACK >> 8) != (PLAYING >> 8)
+.error "COUNTSAMPLE sets only the low byte of the main loop's JMP"
+.endif
+
+; ============================================================
+; COUNT_SAMPLES — LEFT = the samples after the 44-byte header, from the
+; file size in INFOBUF, in the form the IRQ counts down (COUNTSAMPLE): the
+; low byte is the count's, the other two one more than those of count-1.
+; Carry set: no samples. 2^24 samples or more (25 minutes) play 2^24.
+; ============================================================
+COUNT_SAMPLES:
+        LDA INFOBUF + 28
+        SEC
+        SBC #WAV_HEADER_SIZE
+        STA LEFT
+        LDA INFOBUF + 29
+        SBC #0
+        STA LEFT + 1
+        LDA INFOBUF + 30
+        SBC #0
+        STA LEFT + 2
+        LDA INFOBUF + 31
+        SBC #0
+        BCC CS_NONE             ; shorter than the header
+        BNE CS_MAX
+        LDA LEFT
+        ORA LEFT + 1
+        ORA LEFT + 2
+        BEQ CS_NONE
+        LDA LEFT                ; count - 1 ...
+        BNE CS_LOW
+        LDA LEFT + 1
+        BNE CS_MID
+        DEC LEFT + 2
+CS_MID:
+        DEC LEFT + 1
+CS_LOW:
+        DEC LEFT
+        INC LEFT                ; ... + 1 in each byte
+        INC LEFT + 1
+        INC LEFT + 2
+        CLC
+        RTS
+CS_MAX:
+        LDA #0
+        STA LEFT
+        STA LEFT + 1
+        STA LEFT + 2
+        CLC
+        RTS
+CS_NONE:
+        SEC
+        RTS
+
+; One sample played: count it down (COUNT_SAMPLES). 8 cycles; every 256th
+; sample 21, which points the main loop at KEYCHECK, or after the last
+; sample at STOP_PLAYBACK. Uses A.
+COUNTSAMPLE .macro
+        DEC LEFT
+        BNE counted
+        LDA #<KEYCHECK
+        DEC LEFT + 1
+        BNE point
+        DEC LEFT + 2
+        BNE point
+        LDA #<STOP_PLAYBACK
+point   STA PLAYING + 1
+counted
+        .endm
 
 ; ============================================================
 ; PlayRoutine — CIA1 Timer A ISR, SID 4-bit digi mode
@@ -146,6 +264,7 @@ PlayRoutine:
         TAY                             ; byte -> Y as SHIFT4BIT index
         LDA SHIFT4BIT, Y               ; SHIFT4BIT[n] = n >> 4  -> range 0..15
         STA $D418                       ; SID master volume DAC
+        #COUNTSAMPLE
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore normal banking
 
@@ -176,6 +295,7 @@ PlayDigimax:
         NOP                             ; see PlayRoutine: 10 cycles in all
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus
         STA CIA_2_BASE + DATA_B         ; $DD01 -> DigiMax DAC, /PC2 auto-latches
+        #COUNTSAMPLE
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore banking
 
@@ -258,7 +378,7 @@ NMIDIGI_InitNew:
         RTS
 
 ; ============================================================
-; INIT — screen clear, interrupt disable, lookup table build
+; INIT — screen clear, interrupt disable
 ; ============================================================
 INIT:
         CLD
@@ -270,7 +390,6 @@ INIT:
         STA $D021               ; dark grey background
         JSR INITPC
         JSR DISABLEINTERRUPTS
-        JSR PREPARESHIFTBIT
         RTS
 
 ; INITPC — fill all 1000 color RAM positions with $0F (white)
@@ -378,7 +497,8 @@ SAVED_D023: .byte 0
 ; ============================================================
 ; ShowModeSelector — 2-item playback mode selection menu
 ; Returns selected PLAYTYPE in A (0=SID, 1=DigiMax)
-; Key handling: DOWN ($11) / UP ($91) toggle, RETURN ($0D) confirms.
+; Key handling: DOWN ($11) / UP ($91) toggle, RETURN ($0D) confirms,
+; RUN/STOP ($03) goes back to the menu.
 ; Uses polled SCNKEY+GETIN - CIA IRQs are disabled during menu.
 ; ============================================================
 MENU_CURSOR:    .byte 0         ; current selection: 0=SID, 1=DigiMax
@@ -425,7 +545,12 @@ MSSEL_LOOP:
         BEQ MSSEL_TOGGLE
         CMP #$0D                ; RETURN - confirm
         BEQ MSSEL_SELECT
+        CMP #$03                ; RUN/STOP - back to the menu
+        BEQ MSSEL_LEAVE
         JMP MSSEL_LOOP
+
+MSSEL_LEAVE:
+        JMP LEAVE_TO_MENU
 
 MSSEL_TOGGLE:
         LDA MENU_CURSOR
@@ -518,8 +643,15 @@ OPENINGFILEFAILED:  .text "OPENING WAV FILE FAILED"
                     .byte 0
 
 MEDIAPATH_BUF:  .fill 256, 0
+EXITKEY_WORK:   .fill 3, 0
 
 .align $100
 SHIFT4BIT:  .fill 256, 0
+INFOBUF = SHIFT4BIT             ; PROT_GetInfoForFile takes a whole page; size at +28
 
 .include "../../Loader/CartLibStream.s"
+
+WAV_CODE_END:
+.if WAV_CODE_END > $D000
+.error "WAVPLUGIN.PRG runs into the I/O area"
+.endif

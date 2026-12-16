@@ -55,6 +55,11 @@
 ;   $D800                   colour RAM, $01 throughout
 ;   $080E-$1FFF             the player (~3 KB)
 ;
+; Exit: after the last picture, on RUN/STOP, SPACE or RETURN, and two
+; seconds after a file that is not CVD2 (red border), the player closes the
+; file and asks for the menu (PROT_ExitToMenu), which resets the C64 into
+; it. SEL does the same from the firmware side.
+;
 ; The media file path comes from the menu via FILE_PATH_SHADOW.
 ;==============================================================================
 
@@ -148,7 +153,11 @@ NEXT_PICTURE
 	BEQ PLAYED
 	; The bitmap to fill is free once at most one finished picture waits:
 	; the other two are that one and the one on the screen.
--	LDA QUEUED
+	; The exit keys are polled here: while the player waits for a free
+	; bitmap, time it has to spare, and once a picture when it never waits.
+-	#EXITKEY_POLL EXITKEY_WORK
+	BCS STOPPED
+	LDA QUEUED
 	CMP #2
 	BCS -
 	LDA WBUF
@@ -174,6 +183,9 @@ RECEIVED
 +	DEC REMAIN
 	JMP NEXT_PICTURE
 
+STOPPED
+	JMP CVD_DONE			; an exit key: leave the stream where it is
+
 PLAYED
 	; Show what is left, even before two pictures were ever queued, and leave
 	; the last picture up for its period.
@@ -188,9 +200,11 @@ PLAYED
 	JMP CVD_DONE
 
 BAD_FILE
-	; Not a CVD2 file: a red border, then the normal end.
+	; Not a CVD2 file: a red border for two seconds, then the normal end.
 	LDA #$02
 	STA $D020
+	LDX #100
+	JSR WAITFRAMES
 
 ; The firmware ends the stream VIDEO_TIMEOUT_MS (300 ms) after the last
 ; strobe. Only then does it listen for PROT_StartTalking again.
@@ -202,17 +216,13 @@ CVD_DONE
 	DELAYFRAMES 20
 	JSR PROT_StartTalking
 	JSR PROT_CloseFile
-	JSR PROT_EndTalking
-	SEI
-	LDA #$00
-	STA $D01A
-	ASL $D019
+	JSR PROT_ExitToMenu
 CVD_DONE_HALT
-	JMP CVD_DONE_HALT
+	JMP CVD_DONE_HALT		; the firmware resets the C64
 
 ERROR_OPENING_FILE
-	; PROT_StartTalking was called before PROT_OpenFile, so EndTalking is required.
-	JSR PROT_EndTalking
+	; The session from PROT_StartTalking is still open: a command ends it.
+	; EndTalking first would close it, and the firmware would ignore this.
 	JSR PROT_ExitToMenu
 ERROR_OPENING_FILE_HALT
 	JMP ERROR_OPENING_FILE_HALT
@@ -361,6 +371,7 @@ START_IRQ
 	STA $0318
 	LDA #>NMI_HANDLER
 	STA $0319
+	#EXITKEY_INIT EXITKEY_WORK
 	LDA #$00
 	STA QUEUED
 	STA DUE
@@ -438,6 +449,8 @@ HOLD	.byte 0				; 1 until the first picture is shown
 REMAIN	.word 0				; pictures still to receive
 WBUF	.byte 0				; bitmap being filled
 SBUF	.byte 0				; bitmap shown next
+EXITKEY_WORK
+	.fill 3, 0
 
 HEADER
 	.fill VIDEO_CHUNK, 0
