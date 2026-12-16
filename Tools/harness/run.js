@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DECODE } from '@sfotty-pie/sfotty';
 import { Board, flashImage } from './board.js';
-import { StreamTiming, CVD_BLOCK, CVD_RASTER, watchCvdDisplay } from './timing.js';
+import { StreamTiming, VideoTiming, cvdFile, CVD_RASTER, watchCvdDisplay } from './timing.js';
 import { Card, makeDisk } from './sd.js';
 
 const { values: args } = parseArgs({ options: {
@@ -136,8 +136,8 @@ function wav(samples) {
 }
 
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
-const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD' };
-const WAV_SAMPLES = 3000, CVD_BLOCKS = 20;
+const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD', 'cvd-slow': 'VIDEO.CVD' };
+const WAV_SAMPLES = 3000, CVD_PICTURES = 7, CVD_FPS = 15;
 // return-dir: a Koala picture with its $6000 load address, and the directory
 // two long names deep that every launch there must come back to.
 const PICTURE = Buffer.concat([Buffer.from([0, 0x60]), noise(10001, 5)]);
@@ -234,7 +234,7 @@ function simulate(scenario, power, expectLoader = false) {
   }
   const media = MEDIA[scenario];
   const sound = noise(WAV_SAMPLES, 1);
-  const video = noise(CVD_BLOCKS * CVD_BLOCK, 2);
+  const video = cvdFile(CVD_PICTURES, CVD_FPS, length => noise(length, 2));
   // Match mark_sd_system_items_hidden() in the Windows release bundle.
   const plugins = names => ({ name: 'PLUGINS', hidden: true, files: names.map(name =>
     ({ name, hidden: true, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
@@ -384,9 +384,15 @@ function simulate(scenario, power, expectLoader = false) {
     if (wait !== undefined && !Number.isInteger(wait)) throw Error('Expected whole SPI wait bytes');
     const before = card.waitBytes;
     const initial = card.reads;
-    const timing = board.stream = new StreamTiming(mode, bytes, option('setup-ns', 100000));
+    const setup = option('setup-ns', 100000);
+    const video = mode.startsWith('cvd');
+    const timing = board.stream = video ? new VideoTiming(bytes, setup) : new StreamTiming(mode, bytes, setup);
+    // cvd: up to ~2 ms a read, the most at which 15 pictures a second last
+    // (every data sector here costs a FAT sector read too). cvd-slow: a card
+    // too slow for that, so the player gets BUSY and falls behind.
     card.waitBytes = read => {
-      const n = wait ?? (mode === 'cvd' ? [0, 31, 511, 1023][(read - initial - 1) % 4] : before(read));
+      const n = wait ?? (mode === 'cvd-slow' ? [0, 31, 511, 1023][(read - initial - 1) % 4] :
+        mode === 'cvd' ? [0, 31, 63, 127][(read - initial - 1) % 4] : before(read));
       board.log('SD read at stream byte ' + timing.count + ', wait bytes=' + n);
       return n;
     };
@@ -717,52 +723,39 @@ function simulate(scenario, power, expectLoader = false) {
       }
       return board.nmi;
     }
-    if (scenario === 'cvd') {
+    if (scenario.startsWith('cvd')) {
       const cs = symbols('cvdplugin.txt');
-      // NMI_000 is 400 unrolled LDA $DF00 / LDA $80AB / STA $A000+n, then RTS.
-      const rts = cs.NMI_000 + CVD_BLOCK * 9;
-      const received = [];
-      let finish, rasterIrqs = 0;
-      const checkDisplay = watchCvdDisplay(board, video);
+      const slow = scenario === 'cvd-slow';
+      let finish, shown, irqs = 0;
+      const checkDisplay = watchCvdDisplay(board, video, !slow);
       const fetch = cpu.onFetch;
       cpu.onFetch = pc => {
-        if (pc === cs.SIMPLEHANDLER) {
-          assert.equal(board.c64.raster, CVD_RASTER, 'Unexpected CVD raster IRQ');
-          rasterIrqs++;
+        if (pc === cs.IRQ_HANDLER) {
+          assert.ok(board.c64.raster - CVD_RASTER < 2, 'CVD raster IRQ at line ' + board.c64.raster);
+          irqs++;
         }
-        if (pc === cs.NMI_000) {
-          assert.equal(rasterIrqs, received.length + 1, 'Expected one raster IRQ per CVD block');
-          finish ??= startStream('cvd', video);
-        }
-        if (pc === rts) {
-          received.push(Buffer.from(ram.subarray(0xa000, 0xa000 + CVD_BLOCK)));
-          const t = board.stream;
-          assert.equal(t.count, received.length * CVD_BLOCK, 'CVD block size');
-          board.log('CVD block ' + received.length + ', first /IO2 at ' + t.blockStart +
-            ', last ROML at +' + (t.lastRead - t.blockStart) + ' cycles');
-        }
+        if (pc === cs.STREAM_START) finish ??= startStream(scenario, video);
         if (pc === cs.CVD_DONE && finish) {
-          checkDisplay();
-          pass(finish(video.length));
+          shown = checkDisplay();
+          const timing = finish();
+          if (slow) assert.ok(/ [1-9]\d* BUSY/.test(timing), 'No BUSY markers: ' + timing);
+          pass(timing);
           finish = null;
         }
         if (fetch) fetch(pc);
       };
       const done = () => at(cs.CVD_DONE_HALT) || at(cs.ERROR_OPENING_FILE_HALT);
-      assert.ok(board.run(15000, done), 'CVD playback timeout after ' + received.length + ' blocks');
+      assert.ok(board.run(slow ? 20000 : 15000, done), 'CVD playback timeout');
       cpu.onFetch = fetch;
       assert.ok(at(cs.CVD_DONE_HALT), 'CVD plugin could not open ' + media);
       assert.equal(finish, null, 'CVD timing checks did not finish');
-      assert.equal(received.length, CVD_BLOCKS);
-      assert.equal(rasterIrqs, CVD_BLOCKS);
-      received.forEach((block, k) => {
-        const index = block.findIndex((byte, i) => byte !== video[k * CVD_BLOCK + i]);
-        assert.equal(index, -1, 'Block ' + k + ' differs at byte ' + index);
-      });
-      pass(CVD_BLOCKS + ' byte-exact NI blocks, one per PAL frame, 12 cycles/byte, player at its end');
+      assert.equal(board.c64.io[0x20] & 15, 0, 'CVD border (red: header refused)');
+      assert.ok(irqs > 0, 'No CVD raster IRQ');
+      pass(CVD_PICTURES + ' byte-exact pictures in turn in three VIC banks, ' + shown +
+        (slow ? ', held back by BUSY' : ', on the ' + CVD_FPS + ' fps schedule') + ', player at its end');
       // The stream is closed; the cartridge must be hidden again.
       board.run(500);
-      assert.equal(board.c64.exrom, false, 'Cartridge visible after the NI stream');
+      assert.equal(board.c64.exrom, false, 'Cartridge visible after the video stream');
       checkSelToMenu('SEL after playback');
       return board.nmi;
     }

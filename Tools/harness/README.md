@@ -47,8 +47,9 @@ A `harness` cél először lefuttatja a [modell saját tesztjeit](model.test.js)
 | `read-error` | Az EASYSD.PRG egyik szektora adathibát jelez. A hibás menü helyére a firmware az `SD CARD READ ERROR` képernyőt küldi. |
 | `wav` | A menüből induló WAVPLUGIN.PRG a `/SOUND.WAV` 3000 mintáját játssza le SID módban, majd a teszt még 500 darab `$80` kitöltőbájtot ellenőriz. Minden ROML-bájtnak és a `$D418`-ra írt felső félbájtnak stimmelnie kell. Lejátszás közben a SEL visszatölt a menübe. |
 | `wav-digimax` | Ugyanez a CIA2 B portján (`$DD01`) megjelenő nyolcbites DigiMax-kimenettel és változó SD-késleltetéssel. A lejátszás közbeni C64-reset után a BASIC-nek kell elindulnia. |
-| `cvd` | A `VIDEO.CVD` 20 darab 400 bájtos blokkját ellenőrzi a ROML olvasásakor és a C64 pufferében is. A 248. sor IRQ-ja után képkockánként pontosan egy blokk érkezhet. A végén ellenőrzi a leállást, az EXROM elrejtését és a SEL gombot. |
-| `timing` | A `cold-boot`, `wav`, `wav-digimax` és `cvd` együttes futtatása. |
+| `cvd` | A `VIDEO.CVD` egy CVD2 fájl: fejléc és hét 3200 bájtos kép, 15 kép/s. A teszt minden ROML-olvasást ellenőriz: a 200 bájtos láncok előtti READY vagy BUSY jelet, a fájl bájtjait és a fájl vége utáni nullákat. Minden `$DD00` bankváltáskor a megjelenő bitképnek bájtra egyeznie kell a következő képpel. A bankok sorrendje 0, 1, 2, a képek 3 vagy 4 PAL-képkockánként váltanak, és legfeljebb egy képkockát csúszhatnak a menetrendhez képest. A képernyőn lévő bitképbe nem szabad írni. Az SD-olvasások előtt 0, 31, 63 vagy 127 várakozóbájt érkezik. A végén ellenőrzi a leállást, az EXROM elrejtését és a SEL gombot. |
+| `cvd-slow` | Ugyanez lassú kártyával, 0, 31, 511 vagy 1023 várakozóbájttal. A lejátszónak BUSY jeleket kell kapnia, a képeknek pedig ilyenkor is bájtra pontosan és sorrendben kell megjelenniük, csak később. |
+| `timing` | A `cold-boot`, `wav`, `wav-digimax`, `cvd` és `cvd-slow` együttes futtatása. |
 | `keyboard` | A teszt lezárja a CIA1 mátrixának egy-egy érintkezőjét. A KERNAL olvassa be a le nyilat és a RETURN-t. A második programnak kell elindulnia. |
 | `empty` | Üres gyökérkönyvtárban a kurzor a helyén marad, és a RETURN sem küld parancsot. |
 | `partial-command` | Félbeszakított IO2 indítás után nincs reset, NMI vagy véletlen programindítás. A rövid SEL újranyitja a menüt. |
@@ -57,7 +58,7 @@ A `harness` cél először lefuttatja a [modell saját tesztjeit](model.test.js)
 | `fat32` | A menü és a PRG-k töredezett klaszterláncokon vannak. Az SD-adatblokk előtt 0, 31, 127 vagy 511 várakozó SPI-bájt érkezik. A `wav-digimax` ugyanezt a késleltetést használja FAT16-on. |
 | `read-timeout` | Az SD elfogadja a szektorolvasást, de az adatblokk nem érkezik meg. Az SdFat időtúllépése után hibaképernyő, majd sikeres újrapróbálás következik. |
 | `prg-read-error` | A PRG második szektorának hibája megszakítja az átvitelt. A program belépési pontja nem futhat le. |
-| `all` | Mind a 30 eset külön bekapcsolással, az első hibáig. |
+| `all` | Mind a 31 eset külön bekapcsolással, az első hibáig. |
 
 ## Hidegindítás és lejátszási időzítés
 
@@ -77,20 +78,19 @@ A Node-parancsok az utolsó fordítás fájljait használják. A modellben mindk
 | `--dirty-ram` | Rögzített álvéletlen mintával tölti ki a C64 RAM-ját és a Nano SRAM-ját az indulás előtt. A CPU-k regiszterei változatlanok. |
 | `--early-irq` | Az időzítő megszakítása már az alulcsorduláskor megjelenik. Alapból egy órajelciklussal később, a régebbi CIA szerint. |
 | `--io2-ns` | Az összes `/IO2` impulzus szélessége nanoszekundumban, alapból fél PAL-ciklus, kb. 507,5 ns. |
-| `--sd-wait-bytes` | Lejátszás közben minden SD-adattoken elé ennyi SPI-várakozóbájt kerül (0–65535). Alapból CVD-nél 0, 31, 511, 1023 ismétlődik. A `--trace` megadja az olvasás helyét a bájtsorozatban. |
+| `--sd-wait-bytes` | Lejátszás közben minden SD-adattoken elé ennyi SPI-várakozóbájt kerül (0–65535). Alapból a `cvd`-nél 0, 31, 63, 127, a `cvd-slow`-nál 0, 31, 511, 1023 ismétlődik. A `--trace` megadja az olvasás helyét a bájtsorozatban. |
 | `--setup-ns` | Az utolsó AVR-portírástól a ROML olvasási ciklus kezdetéig előírt tartalék. Alapból 250 ns, azaz négy AVR-órajel. Ez választott teszthatár, az EPROM és a konkrét áramkör mért késleltetésével módosítható. |
 
 A [mérés](timing.js) minden `$DF00` kéréshez megköveteli a D és a C port írását, majd a teljes nyolcbites `$80AB` olvasást. Azonos egymást követő mintáknál is észreveszi a késést. A `min margin` az előírt tartalékon felül maradó legkisebb idő, a bájtindex nullától indul. A mérés konzervatívan a ROML-ciklus kezdetéig számol. A két CPU az AVR-utasítások határán találkozik, így a modell nem írja le az összes cikluson belüli átmenetet.
 
 - A WAV-nál a CIA1 Timer A két alulcsordulása között pontosan 90 PAL-ciklust várunk. A kimeneti írások köze 87–93 ciklus lehet már az első mintától. Minden mintának a következő alulcsordulás előtt ki kell jutnia. A SID 15, a DigiMax 10 ciklussal a kérés után olvas.
-- A CVD-nél az első kérésnek a 248–249. sorra kell esnie. A 19 656 ciklusos PAL-képkockához viszonyított eltérés legfeljebb 8 ciklus lehet az első blokkhoz képest. Blokkon belül 12 ciklusonként érkezik kérés, az olvasásig 4 ciklus telik el. A teszt ellenőrzi a D3 alacsony és magas szintjének érzékelését, és méri, mennyivel a következő blokk előtt tér vissza az AVR a D3 figyeléséhez.
-- Tíz blokk ad egy teljes CVD-videóképet. A közös színmemória egy-egy sorát csak a VIC adott sorra vonatkozó olvasása után szabad frissíteni. A harnesz a `$DD00` bankváltásnál ellenőrzi a 20 képsor minden bitkép-, képernyő- és színbájtját, a két bank váltakozását, valamint a tíz PAL-képkockás ütemet. A váltásnak a 235–247. sorban kell történnie. A `--trace` kiírja a rasztersort.
+- A CVD-nél a lejátszó a `$DF00` kérés után legalább 14 ciklussal olvas, és két kérés között legalább 18 ciklus telik el. Minden 200 bájtos lánc előtt READY (`$5A`) vagy BUSY (`$00`) jelnek kell érkeznie. BUSY után a lejátszó újra kér. Az utolsó kérés a következő lánc jelét kéri, ezt a lejátszó már nem olvassa be.
+- A harnesz minden `$DD00` bankváltásnál ellenőrzi a 20 képsor bitképét, a képernyő- és színbájtokat, a VIC-regisztereket, a 0, 1, 2 bankos sorrendet és a 15 kép/s-os ütemet. A váltásnak a kép alatt, a 234. sor után kell történnie. A `--trace` kiírja a rasztersort.
 
-Az alábbi hibapróbák a jelenlegi kiadásban szándékosan nem nulla kilépési kódot adnak. Sorrendben a korai ROML-indítást, a túl rövid impulzust, a késő SD-adatot és az elégtelen beállási időt tesztelik.
+Az alábbi hibapróbák a jelenlegi kiadásban szándékosan nem nulla kilépési kódot adnak. Sorrendben a korai ROML-indítást, a késő SD-adatot és az elégtelen beállási időt tesztelik. Az `/IO2` impulzus szélessége már nem hibaforrás: a firmware minden `/IO2`-t az INT1 lefutó élén fogad.
 
 ```powershell
 node Tools/harness/run.js --scenario cold-boot --exrom-low
-node Tools/harness/run.js --scenario cvd --io2-ns 300
 node Tools/harness/run.js --scenario wav --sd-wait-bytes 7000
 node Tools/harness/run.js --scenario wav-digimax --setup-ns 4500
 ```

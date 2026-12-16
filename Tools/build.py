@@ -1336,7 +1336,7 @@ Examples:
                                           "menu-reset", "menu-sel", "card-swap", "launch-errors", "partial-command",
                                           "empty", "fat32", "path-limits", "prg-banks", "keyboard",
                                           "no-card", "not-fat", "bad-menu", "read-error", "read-timeout", "prg-read-error",
-                                          "wav", "wav-digimax", "cvd", "timing", "all"],
+                                          "wav", "wav-digimax", "cvd", "cvd-slow", "timing", "all"],
                    default="normal", help="PC harness scenario (default: normal)")
     p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
     p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")

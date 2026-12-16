@@ -3,7 +3,7 @@ import test from 'node:test';
 import { CPU, portBConfig, portDConfig } from 'avr8js';
 import { Board, stepAvr } from './board.js';
 import { C64, LINE, LINES } from './c64.js';
-import { StreamTiming, watchCvdDisplay } from './timing.js';
+import { StreamTiming, VideoTiming, cvdFile, CVD_READY, watchCvdDisplay } from './timing.js';
 
 test('AVR completes OUT SPL before accepting an IRQ pending at OUT SREG', () => {
   const avr = new CPU(Uint16Array.of(0xbfde, 0xbe0f, 0xbfcd, 0, 0x9518), 2048);
@@ -165,41 +165,73 @@ test('WAV catches stale identical bytes, a late low nibble and wrong SID source 
   assert.throws(() => exact.read(15, 244, 0, 0x80), /ROML returned/);
 });
 
-test('CVD rejects a stale raster IRQ, missed low level, badline and lost frame', () => {
-  const t = new StreamTiming('cvd', Buffer.alloc(800));
-  const start = 249 * LINE;
-  assert.throws(() => t.strobe(154 * LINE, 0, 0, 8), /raster/);
-  t.strobe(start, 0, 0, 8);
-  assert.throws(() => t.read(start + 4, 65, 0, 0), /missed/);
-  for (let i = 0; i < 400; i++) {
-    const edge = i * 195;
-    if (i) t.strobe(start + i * 12, edge, 0, edge + 8);
-    t.poll(edge + 5, false);
-    t.poll(edge + 11, true);
-    t.write('PORT', 'D', edge + 14);
-    t.write('PORT', 'C', edge + 15);
-    t.read(start + i * 12 + 4, edge + 65, 0, 0);
-    if (i === 0) assert.throws(() => t.strobe(start + 55, 893, 43), /12 cycles/);
-  }
-  assert.throws(() => t.strobe(start + LINE * LINES, 319000, 0), /refilling/);
-  t.poll(100000, true);
-  assert.throws(() => t.strobe(start + 2 * LINE * LINES, 638000, 0), /frame drift/);
+test('Video stream: markers, chunk data, read deadline and /IO2 spacing', () => {
+  const bytes = Buffer.from([0x11, 0x22]);
+  const t = new VideoTiming(bytes);
+  let cycle = 0;
+  // One /IO2 edge, the AVR's PIND/PINC toggles, and the ROML read.
+  const transfer = (value, { gap = 14, pins = true, spacing = 18 } = {}) => {
+    cycle += spacing;
+    const edge = cycle * 16;
+    t.strobe(cycle, edge, 0, edge + 8);
+    if (pins) {
+      t.write('PIN', 'D', edge + 40);
+      t.write('PIN', 'C', edge + 42);
+    }
+    t.read(cycle + gap, edge + gap * 16, 0, value);
+  };
+  transfer(0);                                         // BUSY: ask again
+  assert.throws(() => transfer(0x80), /marker/);
+  t.pending = null;
+  transfer(CVD_READY);
+  assert.throws(() => transfer(0x11, { spacing: 17 }), /cycles after the last/);
+  t.pending = null;
+  assert.throws(() => transfer(0x11, { gap: 13 }), /took 13 cycles/);
+  t.pending = null;
+  assert.throws(() => transfer(0x11, { pins: false }), /missing or late AVR D\/C/);
+  t.pending = null;
+  assert.throws(() => transfer(0x12), /ROML returned \$12, expected \$11/);
+  t.pending = null;
+  transfer(0x11);
+  transfer(0x22);
+  transfer(0);                                         // zeros past the end of the file
+  assert.equal(t.count, 3);
+  assert.match(t.finish(), /^3 file bytes, 1 BUSY markers/);
 });
 
-test('CVD tracks visible colour RAM writes and rejects a premature bank switch', () => {
+test('CVD display: picture bytes, bank order, a written screen bitmap and the schedule', () => {
   const board = powerOn({});
   const { c64 } = board;
-  board.stream = { count: 400 };
-  watchCvdDisplay(board, Buffer.alloc(4000));
+  board.stream = { count: 1 };
+  const video = cvdFile(2, 25, n => Buffer.alloc(n, 0x5a));
+  const check = watchCvdDisplay(board, video);
   c64.write(0, 0x2f);
-  c64.write(1, 0x34);
-  c64.write(0xd800 + 40 * 3, 0x0f); // RAM under the VIC, no colour change
   c64.write(1, 0x37);
   c64.write(0xd011, 0x3b);
-  c64.cycle = 75 * LINE;
-  assert.throws(() => c64.write(0xd800 + 40 * 3, 9), /VIC fetch/);
-  c64.cycle += LINE;
-  c64.write(0xd800 + 40 * 3, 9);
+  c64.write(0xd016, 0xd8);
+  c64.write(0xd018, 0x18);
   c64.write(0xdd02, 3);
-  assert.throws(() => c64.write(0xdd00, 3), /Early or late/);
+  for (let cell = 3 * 40; cell < 23 * 40; cell++) {
+    c64.write(0x400 + cell, 0xbf);
+    c64.write(0x4400 + cell, 0xbf);
+    c64.write(0xd800 + cell, 1);
+  }
+  const fill = bank => c64.ram.fill(0x5a, bank + 0x2000 + 960, bank + 0x2000 + 960 + 6400);
+  fill(0);
+  c64.ram[0x2000 + 960 + 77] = 0x5b;
+  c64.cycle = 250 * LINE;
+  assert.throws(() => c64.write(0xdd00, 3), /picture 0 byte 38 is \$5a\/\$5b/);
+  c64.ram[0x2000 + 960 + 77] = 0x5a;
+  c64.cycle = 100 * LINE;
+  assert.throws(() => c64.write(0xdd00, 3), /raster 100/);
+  c64.cycle = 250 * LINE;
+  c64.write(0xdd00, 3);                                 // picture 0, bank 0
+  assert.throws(() => c64.write(0x2000 + 960, 0), /bitmap 0 written/);
+  fill(0x4000);
+  c64.cycle += 5 * LINE * LINES;
+  assert.throws(() => c64.write(0xdd00, 3), /bank order/);
+  assert.throws(() => c64.write(0xdd00, 2), /late, after 5 PAL frames/);
+  c64.cycle -= 3 * LINE * LINES;
+  c64.write(0xdd00, 2);                                 // picture 1, bank 1, on time
+  assert.match(check(), /^25\.00 pictures\/s over 2 PAL frames/);
 });
