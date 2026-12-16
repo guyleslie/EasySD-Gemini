@@ -205,21 +205,17 @@ LOOP
 	JMP LOOP
 
 EXIT
-	LDA #$37			
-	STA $01	
-	LDA #$01
-	STA BORDER
+	; The border stays black: the raster-time bars that used to mark the
+	; transfer and the decode here flickered on every block.
+	LDA #$37
+	STA $01
 	JSR NMI_000			; Do the transfer job
-	LDA #$00
-	STA BORDER	
-		
+
 	LDA #$00
 	STA FG_GATE
-	
+
 	LDA #$35
-	STA $01	
-	
-	DEC BORDER
+	STA $01
 
 	
 	;
@@ -235,13 +231,9 @@ EXIT
 	;At this point both X and Y registers are free and unused by both NMI and IRQ handlers.
 	;We have around 12000 cycles to complete our job.
 	
-	LDA #05
-	STA BORDER
 .include "FGStuff.s"
 
 OUTCOPY
-	LDA #00
-	STA BORDER
 	; Decrement 32-bit remaining-byte counter by 400 (one CVD block = 400 bytes).
 	; Carry clear on underflow means file is exhausted — exit cleanly.
 	SEC
