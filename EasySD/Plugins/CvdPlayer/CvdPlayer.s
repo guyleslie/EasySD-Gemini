@@ -1,279 +1,205 @@
-; CvdPlayer — Bad Apple!! video player for EasySD / IRQHack64
+; CvdPlayer — CVD video player for EasySD
 ; Original: 14/07/2016 - Istanbul
 ;
 ;==============================================================================
-; CVD FORMAT SPECIFICATION
+; CVD FORMAT (version 2)
 ;==============================================================================
-; CVD is a custom, C64-optimized video format designed for NMI-driven
-; streaming via the EasySD cartridge. Each stream block is exactly 400 bytes,
-; consumed as 50 fragments of 8 bytes via COMMAND_NI_STREAM (26). One complete
-; logical video frame is 10 stream blocks = 4000 bytes.
+; A VIDEO_CHUNK (200) byte header, then the pictures, PICTURE_BYTES (3200)
+; bytes each. Tools/cvd_convert.py writes it.
 ;
-; STREAM BLOCK LAYOUT (400 bytes, stored at TRANSFERBUFFER = $A000)
-; ----------------------------------------------------------------
-; Offset $000-$04F (80 bytes): Bitmap, first C64 char row, left 20 cells
-; Offset $050-$09F (80 bytes): Bitmap, first C64 char row, right 20 cells
-; Offset $0A0-$0EF (80 bytes): Bitmap, second C64 char row, left 20 cells
-; Offset $0F0-$13F (80 bytes): Bitmap, second C64 char row, right 20 cells
-; Offset $140-$167 (40 bytes): Screen color data for this logical row group
-; Offset $168-$18F (40 bytes): D800 color data for this logical row group
+; Header
+;   0-3    "CVD2"
+;   4      pictures per second, 5-50 (the PAL frame rate is 50 Hz)
+;   5-6    number of pictures, little-endian
+;   7-199  zero
 ;
-; DISPLAY PARAMETERS
-; ------------------
-; Mode    : Multicolor bitmap (VIC-II, PAL)
-; Resolution: 160×80 logical pixels, doubled by the player to 320×160
-;             physical pixels (20 C64 character rows × 40 cells wide).
-; Position: Starts at PICTUREROW=3 (screen row 3, approx Y=24 on PAL screen)
-; Frame rate: 5 fps (1 video frame = 10 PAL raster frames = 10 CVD blocks)
-; Throughput: 5 fps × 10 blocks/frame × 400 bytes = 20 KB/s from SD card
-; Colors per cell (VIC-II multicolor bitmap):
-;   00 = Background ($D021)
-;   01 = Screen RAM high nibble ($0400/$4400)
-;   10 = Screen RAM low nibble ($0400/$4400)
-;   11 = Color RAM low nibble ($D800-$DBE7)
+; Picture: 160x80 pixels of two bits, four to a byte. The player shows every
+; pixel row twice, as 320x160 multicolour bitmap pixels on character rows
+; 3-22. The pixel values are fixed greys:
+;   00 = $D021, black        01 = screen RAM high nibble, dark grey ($B)
+;   10 = screen RAM low nibble, light grey ($F)
+;   11 = colour RAM, white ($1)
+; Picture byte k (0-3199) belongs at bitmap offset 2k and 2k+1 from row 3:
+; character row k/160, cell (k%160)/4, pixel rows 2(k%4) and 2(k%4)+1. The
+; file stores the bytes in the order the player takes them, at position
+; (k%128)*25 + k/128: for each of the 128 byte pairs of a bitmap page, the
+; byte of each of the 25 pages.
 ;
-; VIDEO FRAME ASSEMBLY (10 consecutive CVD blocks = 1 complete video frame)
-; Each CVD block updates one logical 160×8 row group and maps it to two
-; physical C64 character rows by duplicating each bitmap byte vertically:
-;   Block 0 → logical rows 0-7,   C64 character rows 0-1
-;   Block 1 → logical rows 8-15,  C64 character rows 2-3
-;   ...
-;   Block 9 → logical rows 72-79, C64 character rows 18-19
-; Blocks 0-9 fill bank B0, blocks 10-19 fill bank B1 (double-buffering).
-; One bank displays while the other receives and decodes. COPYCOLOR follows
-; the outgoing picture's VIC fetches before switching the bitmap bank.
+;==============================================================================
+; PLAYBACK
+;==============================================================================
+; COMMAND_VIDEO_STREAM sends the file in VIDEO_CHUNK-byte chunks. Every $DF00
+; strobe puts the next byte on the page lines, and the player reads it from
+; CARTRIDGE_BANK_VALUE at least 14 cycles later. Before every chunk comes a
+; marker: VIDEO_READY, or anything else while the AVR is still reading the
+; card, after which the player strobes again for the next marker.
 ;
-; MEMORY MAP
-; ----------
-; $2000-$3FFF  Bitmap bank 0 (VIDEO_B0)   — displayed while bank 1 decodes
-; $4000-$418F  Color buffer (COLORBUFFER) — accumulates D800 data for 10 rows
-; $4400-$47E8  Screen bank 1 (SCREEN_HI)
-; $0400-$07E8  Screen bank 0 (SCREEN_LO)
-; $6000-$7FFF  Bitmap bank 1 (VIDEO_B1)   — displayed while bank 0 decodes
-; $A000-$A18F  Transfer buffer (TRANSFERBUFFER) — NMI pseudo-DMA target (400 B)
+; The receive loop stores every byte twice, straight into a bitmap:
+;   LDA CARTRIDGE_BANK_VALUE   ; the byte the last strobe asked for
+;   BIT MODULATION_ADDRESS     ; ask for the next one
+;   STA row+p*256,X            ; 14 cycles until the next read
+;   STA row+p*256+1,X
+; 18 cycles a byte. At 15 pictures per second that is ~96% of the CPU with
+; the display on, badlines included.
 ;
-; STREAMING PIPELINE
-; ------------------
-; 1. C64 calls PROT_NIStream with A=50 (50 fragments × 8 bytes = 400 bytes/block)
-; 2. Arduino enters HandleNonInterruptedStream(), pre-loads the current 400-byte
-;    block, then disables interrupts for the IO2-synchronised byte loop. Between
-;    C64 block requests it briefly re-enables interrupts and refills the same
-;    buffer from SD. Streaming continues until EOF or an IO2 edge timeout.
-; 3. The raster IRQ at line 248 releases NMI_000 for a fully unrolled
-;    400-byte read into $A000-$A18F. Protocol-wise this is still 50 fragments
-;    of 8 bytes, matching COMMAND_NI_STREAM.
-; 4. Foreground (FGStuff.s) decompresses the 400-byte block:
-;    copies the 4 bitmap quadrants to the inactive bank, writes screen color
-;    data, and accumulates D800 colors in COLORBUFFER for all 10 rows.
-; 5. Playback stops when the CVD file is exhausted; Arduino exits the NI stream,
-;    then the plugin closes the file/session and remains in a stable halt state.
+; Three bitmaps, one per VIC bank: one is shown, one may wait for its turn,
+; and the player fills the third. The raster IRQ below the picture adds the
+; picture rate to an accumulator every PAL frame; each time it passes 50 the
+; next finished bitmap is shown. A late picture is shown as soon as it is
+; complete. Playback starts once two pictures wait, so the card can fall
+; behind for about two picture periods before a picture is late.
 ;
-; VIDEO FILE: path provided by the EasySD menu via FILE_PATH_BUF (null-terminated).
-;   The user selects any .CVD file from the menu and presses Enter.
-;   CVD converter: Tools/cvd_convert.py
+; Memory
+;   $0400 / $4400 / $8400   screen RAM of VIC banks 0-2, $BF throughout
+;   $2000 / $6000 / $A000   bitmaps 0-2 (VIDEO_B0..B2)
+;   $D800                   colour RAM, $01 throughout
+;   $080E-$1FFF             the player (~3 KB)
+;
+; The media file path comes from the menu via FILE_PATH_SHADOW.
 ;==============================================================================
 
-INITIALWAITTIME = 150
+PICTUREROW	= 3
+PICTURE_OFFSET	= PICTUREROW * 320
+PAGES		= 25			; bitmap pages from row 3 to row 22
+STEPS		= 128			; byte pairs per bitmap page
+PICTURE_BYTES	= PAGES * STEPS		; 3200
+CHUNK_STEPS	= VIDEO_CHUNK / PAGES	; 8
+CHUNKS_PER_PICTURE = PICTURE_BYTES / VIDEO_CHUNK
 
-; Start below the last possible PAL badline. 400 x 12 cycles finish
-; before the first badline of the next frame, without a BA stall.
-STARTRASTER		= 248
+.if CHUNK_STEPS * PAGES != VIDEO_CHUNK || CHUNKS_PER_PICTURE * VIDEO_CHUNK != PICTURE_BYTES
+	.error "A chunk must hold whole steps and a picture whole chunks"
+.endif
 
-BITTARGET = $64
+; Below the last picture row (line 234) and the last badline (247).
+RASTER_LINE	= 250
 
-FG_GATE = $FB
+VIDEO_B0	= $2000
+VIDEO_B1	= $6000
+VIDEO_B2	= $A000
+SCREEN_B0	= $0400
+SCREEN_B1	= $4400
+SCREEN_B2	= $8400
 
-PICTUREROW = 3
-
-TRANSFERBUFFER = $A000
-FILEINFOBUFFER = TRANSFERBUFFER
-COLORBUFFER = $4000
+; $8B-$8E are free for plugins (CartZpMap.inc).
+CHUNKS		= $8B			; chunks left in the picture being received
+QUEUED		= $8C			; finished pictures not shown yet
+DUE		= $8D			; set when the next picture's time has come
+ACC		= $8E			; picture rate accumulator, 0-49
 
 DELAYFRAMES	.macro
 	LDX #\1
 	JSR WAITFRAMES
 	.endm
 
-; Tier-2 API macros (#GETFILEINFO, #EXTRACTFILESIZE, etc.)
+; Tier-2 API macros (#LOADMEDIAPATH)
 .include "../../Loader/APIMacros.s"
 
-; 4-byte ZP counter: remaining bytes in CVD file.
-; Decremented by 400 each block; underflow or exact zero triggers clean exit.
-; Uses $8B-$8E (free per CartZpMap.inc).
-CVD_SIZE = $8B
-
 	*=$080E
-	
-	SAVESTATE
-	
+
+	SEI
+	CLD
+	#LOADMEDIAPATH MEDIAPATH_BUF	; before anything else can reach $FF00
 	JSR PROT_DisableDisplay
-	JSR INIT				;Clears screen, disables interrupts.
+	JSR INIT
 	JSR PROT_StartTalking
-	#LOADMEDIAPATH MEDIAPATH_BUF	; recover media path from $FF00 shadow
-	.CHANGEBANK 2
 
-	JSR INIT_GFX_MEM
-	JSR SET_LO_COLOR
-	JSR SET_HI_COLOR
-	JSR SETMULTICOLOR
-
-	LDA #$00
-	STA $D01A
-	STA $D015
-
-	LDA #$35
-	STA $01
-	DELAYFRAMES 1
-
-	LDA #$37
-	STA $01
 	LDX #<MEDIAPATH_BUF
 	LDY #>MEDIAPATH_BUF
 	JSR PROT_SetNameZ
 	BCS ERROR_OPENING_FILE
-	LDX #01		; Flags=read
+	LDX #01				; Flags=read
 	JSR PROT_OpenFile
-	BCC +
-	JMP ERROR_OPENING_FILE
+	BCS ERROR_OPENING_FILE
+	; ~125 ms. Not before PROT_StartTalking: the firmware waits 250 ms for
+	; the handshake after the launch, and logs once that wait is over.
+	JSR INIT_GFX
+	JSR PROT_VideoStream
+	BCS ERROR_OPENING_FILE
 
-+
-	; Query file size for natural end-of-stream detection.
-	; FILEINFOBUFFER aliases TRANSFERBUFFER ($A000); streaming not yet started.
-	#GETFILEINFO FILEINFOBUFFER
-	BCC +
-	; GETFILEINFO failed: set counter to max ($FFFFFFFF).
-	LDA #$FF
-	STA CVD_SIZE
-	STA CVD_SIZE+1
-	STA CVD_SIZE+2
-	STA CVD_SIZE+3
-	JMP CVD_SIZE_READY
-+	; $A000-$BFFF is hidden by BASIC ROM when $01=$37. The fileinfo bytes
-	; were written to RAM, so expose RAM briefly while copying the size.
-	LDA #$35
-	STA $01
-	#EXTRACTFILESIZE FILEINFOBUFFER, CVD_SIZE
-	LDA #$37
-	STA $01
-CVD_SIZE_READY
+	; The stream runs. Ask for the header's marker.
+STREAM_START
+	BIT MODULATION_ADDRESS
+	JSR DELAY12
+	JSR RECV_HEADER
 
-	DELAYFRAMES 2
-	LDA #50     ; 50 * 8 = 400 bytes per block
-	JSR PROT_NIStream
-	; Keep the original IRQHack64 startup gap. The AVR only returns success
-	; after the first block is preloaded, and this delay leaves deterministic
-	; room for the C64 IRQ setup/raster alignment before the first IO2 strobe.
-	DELAYFRAMES 2
+	LDX #3
+-	LDA HEADER,X
+	CMP MAGIC,X
+	BNE BAD_FILE
+	DEX
+	BPL -
+	LDA HEADER+4
+	CMP #5
+	BCC BAD_FILE
+	CMP #51
+	BCS BAD_FILE
+	STA FPS
+	LDA HEADER+5
+	STA REMAIN
+	LDA HEADER+6
+	STA REMAIN+1
 
-ZIBIRT
+	JSR START_IRQ
 	JSR ENABLEDISPLAY
 
-	JSR PREPAREJMPTAB	
-	
-	LDA $d011                     ; clear high bit of raster line
-	AND #$7f
-	STA $d011		
-	
-	LDA #STARTRASTER
-	STA $D012
-
-	LDA #<SIMPLEHANDLER
-	STA IRQ6502
-	LDA #>SIMPLEHANDLER
-	STA IRQ6502+1
-		
-	LDA #$35
-	STA $01
-	
-	LDY #$00
-	LDX #$00
-	
-	LDA #$00
-	STA FG_GATE	
-	
-	LDA #$01
-	STA $D019           ; discard stale raster match before enabling the raster IRQ
-	STA $D01A	
-	CLI
-
-AGAIN	
-	CLV
-	
-LOOP
-	BIT FG_GATE
-	BVS EXIT
-	JMP LOOP
-
-EXIT
-	; The border stays black: the raster-time bars that used to mark the
-	; transfer and the decode here flickered on every block.
-	LDA #$37
-	STA $01
-	JSR NMI_000			; Do the transfer job
-
-	LDA #$00
-	STA FG_GATE
-
-	LDA #$35
-	STA $01
-
-	
-	;
-	;
-	
-	; At this point raster is near $0E and the foreground task decodes the
-	; last transferred 400-byte block from TRANSFERBUFFER ($A000):
-	; 320 bytes bitmap, 40 bytes screen RAM colors, 40 bytes D800 colors.
-	; Bitmap and screen bytes are copied to the inactive display bank. D800
-	; colors are cached for the first 9 row groups, then COPYCOLOR writes the
-	; cached rows plus the 10th row group to color RAM at the bank flip.
-	
-	;At this point both X and Y registers are free and unused by both NMI and IRQ handlers.
-	;We have around 12000 cycles to complete our job.
-	
-.include "FGStuff.s"
-
-OUTCOPY
-	; Decrement 32-bit remaining-byte counter by 400 (one CVD block = 400 bytes).
-	; Carry clear on underflow means file is exhausted — exit cleanly.
-	SEC
-	LDA CVD_SIZE+0
-	SBC #<400
-	STA CVD_SIZE+0
-	LDA CVD_SIZE+1
-	SBC #>400
-	STA CVD_SIZE+1
-	LDA CVD_SIZE+2
-	SBC #0
-	STA CVD_SIZE+2
-	LDA CVD_SIZE+3
-	SBC #0
-	STA CVD_SIZE+3
-	BCC CVD_DONE
-	LDA CVD_SIZE+0
-	ORA CVD_SIZE+1
-	ORA CVD_SIZE+2
-	ORA CVD_SIZE+3
-	BEQ CVD_DONE
-	INY
-	CPY #20
+NEXT_PICTURE
+	LDA REMAIN
+	ORA REMAIN+1
+	BEQ PLAYED
+	; The bitmap to fill is free once at most one finished picture waits:
+	; the other two are that one and the one on the screen.
+-	LDA QUEUED
+	CMP #2
+	BCS -
+	LDA WBUF
+	BEQ +
+	CMP #1
+	BEQ ++
+	JSR RECV_B2
+	JMP RECEIVED
++	JSR RECV_B0
+	JMP RECEIVED
++	JSR RECV_B1
+RECEIVED
+	INC QUEUED			; one instruction: the IRQ may DEC it
+	LDX WBUF
+	INX
+	CPX #3
 	BNE +
-	LDY #$00
-+
-	JMP AGAIN
+	LDX #0
++	STX WBUF
+	LDA REMAIN
+	BNE +
+	DEC REMAIN+1
++	DEC REMAIN
+	JMP NEXT_PICTURE
 
-; Natural end-of-file exit path.
-; Arduino exits HandleNonInterruptedStream() on EOF, then calls StartListening().
-; We delay 5 frames (~100ms) to let the Arduino complete that transition before
-; re-sending PROT_StartTalking to re-establish the command session.
+PLAYED
+	; Show what is left, even before two pictures were ever queued, and leave
+	; the last picture up for its period.
+	LDA #0
+	STA HOLD
+-	LDA QUEUED
+	BNE -
+	LDA #0
+	STA DUE
+-	LDA DUE
+	BEQ -
+	JMP CVD_DONE
+
+BAD_FILE
+	; Not a CVD2 file: a red border, then the normal end.
+	LDA #$02
+	STA $D020
+
+; The firmware ends the stream VIDEO_TIMEOUT_MS (300 ms) after the last
+; strobe. Only then does it listen for PROT_StartTalking again.
 CVD_DONE
 	SEI
 	LDA #$00
-	STA $D01A       ; Disable raster IRQ
-	ASL $D019       ; Acknowledge any pending raster IRQ
-	LDA #$37
-	STA $01
-	DELAYFRAMES 5
+	STA $D01A			; raster IRQ off
+	ASL $D019
+	DELAYFRAMES 20
 	JSR PROT_StartTalking
 	JSR PROT_CloseFile
 	JSR PROT_EndTalking
@@ -284,139 +210,244 @@ CVD_DONE
 CVD_DONE_HALT
 	JMP CVD_DONE_HALT
 
-SIMPLEHANDLER
-	NOP	
-	NOP
-	NOP
-	NOP
-	NOP
-	NOP
-	NOP
-	NOP
-	LDA #$40
-	STA FG_GATE			; Let foreground task unleash
-	ASL $D019			; Acknowledge interrupt
-	LDA #1
-	STA $D01A
-	
-	RTI	
-	
-	
-	
-WAITFRAMES
-FD
-	LDY #$90
--	
-	CPY $D012
-	BNE -
-	LDY #50
--	
-	DEY
-	BNE - 
-	
-	DEX
-	BNE FD
-	RTS
-
-	
-;WASTELINES
-;	LDX #20
-;CONSUME	
-;	DEX
-;	BNE CONSUME		
-;	RTS	
-
-
-;INITIALWAIT
-;	LDY #INITIALWAITTIME	
-;-	
-;	LDA $D012
-;	BNE -
-;	JSR WASTELINES
-;	DEY 
-;	BNE -
-;	RTS	
-	
-	
-
-INIT		; Input : None, Changed : A
-	CLD
-	LDA #$93
-	JSR CHROUT
-	LDA #$00 
-	STA $D020
-	LDA #$0B
-	STA $D021
-		
-	JSR PROT_DisableInterrupts
-		
-	RTS
-	
 ERROR_OPENING_FILE
 	; PROT_StartTalking was called before PROT_OpenFile, so EndTalking is required.
 	JSR PROT_EndTalking
 	JSR PROT_ExitToMenu
 ERROR_OPENING_FILE_HALT
 	JMP ERROR_OPENING_FILE_HALT
-	
-.include "../../Loader/CartLibStream.s"
 
-VIDEO_B0 = PICTURE_LO
-
-VIDEO_B1 = PICTURE_HI
-
-CVD_LOW_CODE_END
-ENDOFEXECUTABLE
-
- * = $4800
-CVD_COLORCOPY_START
-COPYCOLOR
-	; Colour RAM is common to both banks. Starting at PAL line 157 puts
-	; the last pair of rows after the VIC fetch at line 227. The 400
-	; unrolled copies (4800 cycles plus badlines) finish near line 241,
-	; below the picture and before the next IRQ at line 248.
--	LDA $D012
-	CMP #157
-	BCC -
-.for line = 0,line<9,line=line+1
-	.for src = 0, src<40, src = src + 1
-		LDA COLORBUFFER+line*40 + src
-		STA $D800 + (PICTUREROW + line*2)*40 + src
-		STA $D800 + (PICTUREROW + line*2 + 1)*40 + src		
-	.next
-.next
-
-.for line = 9,line<10,line=line+1
-	.for src = 0, src<40, src = src + 1
-		LDA TRANSFERBUFFER + $168+src
-		STA $D800 + (PICTUREROW + line*2)*40 + src
-		STA $D800 + (PICTUREROW + line*2 + 1)*40 + src	
-	.next
-.next
-
+WAITFRAMES
+WF_FRAME
+	LDY #$90
+-	CPY $D012
+	BNE -
+	LDY #50
+-	DEY
+	BNE -
+	DEX
+	BNE WF_FRAME
 	RTS
 
-CVD_COLORCOPY_END
+INIT
+	LDA #$37
+	STA $01
+	LDA #$93
+	JSR CHROUT
+	LDA #$00
+	STA $D020
+	STA $D021			; 00 pixels: black
+	JSR PROT_DisableInterrupts
+	RTS
 
- * = $C000
-.include "Common.s"
+; Clear the three bitmaps, give every cell the picture's greys and show the
+; blank bitmap 2 until the first picture.
+INIT_GFX
+	LDA #$00
+	TAX
+-
+.for page = 0, page < 32, page = page + 1
+	STA VIDEO_B0 + page * 256, X
+	STA VIDEO_B1 + page * 256, X
+	STA VIDEO_B2 + page * 256, X
+.next
+	INX
+	BNE -
+-	LDA #$BF			; 01 dark grey, 10 light grey
+.for page = 0, page < 4, page = page + 1
+	STA SCREEN_B0 + page * 256, X
+	STA SCREEN_B1 + page * 256, X
+	STA SCREEN_B2 + page * 256, X
+.next
+	LDA #$01			; 11 white
+	STA $D800, X
+	STA $D900, X
+	STA $DA00, X
+	STA $DB00, X
+	INX
+	BNE -
+	LDA #$D8			; multicolour
+	STA $D016
+	LDA #$18			; screen at +$0400, bitmap at +$2000
+	STA $D018
+	LDA $DD00
+	AND #%11111100
+	ORA BANKBITS + 2
+	STA $DD00
+	RTS
 
-.include "NMI.s"
+.include "../../Loader/CartLibStream.s"
+
+; Receive one picture into the bitmap whose character row 3 is at \1.
+; Enters and leaves with a marker on the page lines.
+RECV	.macro
+	LDX #0
+	LDA #CHUNKS_PER_PICTURE
+	STA CHUNKS
+chunk	LDA CARTRIDGE_BANK_VALUE	; the marker
+	CMP #VIDEO_READY
+	BEQ ready
+	BIT MODULATION_ADDRESS		; the card is behind: ask again
+	JSR DELAY12
+	JMP chunk
+ready	BIT MODULATION_ADDRESS		; byte 0 of the chunk
+	LDY #CHUNK_STEPS
+	NOP				; 16 cycles to the first read
+	NOP
+	NOP
+	NOP
+	NOP
+step
+.for p = 0, p < PAGES, p = p + 1
+	LDA CARTRIDGE_BANK_VALUE
+	BIT MODULATION_ADDRESS
+	STA \1 + p * 256, X
+	STA \1 + p * 256 + 1, X
+.next
+	INX
+	INX
+	DEY
+	BEQ chunkend
+	JMP step
+chunkend
+	DEC CHUNKS
+	BEQ done
+	JMP chunk
+done	RTS
+	.endm
+
+RECV_B0
+	#RECV VIDEO_B0 + PICTURE_OFFSET
+RECV_B1
+	#RECV VIDEO_B1 + PICTURE_OFFSET
+RECV_B2
+	#RECV VIDEO_B2 + PICTURE_OFFSET
+
+; The header chunk into HEADER. Same marker handling as RECV.
+RECV_HEADER
+RH_MARKER
+	LDA CARTRIDGE_BANK_VALUE
+	CMP #VIDEO_READY
+	BEQ RH_READY
+	BIT MODULATION_ADDRESS
+	JSR DELAY12
+	JMP RH_MARKER
+RH_READY
+	BIT MODULATION_ADDRESS
+	LDY #0
+	NOP
+	NOP
+	NOP
+	NOP
+	NOP
+-	LDA CARTRIDGE_BANK_VALUE
+	BIT MODULATION_ADDRESS
+	STA HEADER,Y			; 16 cycles to the next read
+	INY
+	CPY #VIDEO_CHUNK
+	BNE -
+	RTS
+
+; JSR + RTS: 12 cycles.
+DELAY12
+	RTS
+
+START_IRQ
+	LDA #<IRQ_HANDLER
+	STA $0314
+	LDA #>IRQ_HANDLER
+	STA $0315
+	LDA #<NMI_HANDLER
+	STA $0318
+	LDA #>NMI_HANDLER
+	STA $0319
+	LDA #$00
+	STA QUEUED
+	STA DUE
+	STA ACC
+	STA WBUF
+	STA SBUF
+	LDA #1
+	STA HOLD
+	LDA $D011			; raster compare bit 8 clear
+	AND #$7F
+	STA $D011
+	LDA #RASTER_LINE
+	STA $D012
+	LDA #$01
+	STA $D019			; drop a stale raster match
+	STA $D01A
+	CLI
+	RTS
+
+ENABLEDISPLAY
+	LDA #$3B			; bitmap, display on, 25 rows, Y scroll 3
+	STA $D011
+	RTS
+
+; Raster IRQ, through the KERNAL's $FF48 (A, X and Y on the stack).
+IRQ_HANDLER
+	ASL $D019
+	LDA ACC
+	CLC
+	ADC FPS
+	CMP #50
+	BCC +
+	SBC #50
+	LDX #1
+	STX DUE
++	STA ACC
+	LDA DUE
+	BEQ IRQ_END
+	LDA HOLD			; show one once more than HOLD wait
+	CMP QUEUED
+	BCS IRQ_END
+	LDX SBUF
+	LDA $DD00
+	AND #%11111100
+	ORA BANKBITS,X
+	STA $DD00
+	INX
+	CPX #3
+	BNE +
+	LDX #0
++	STX SBUF
+	DEC QUEUED
+	LDA #0
+	STA DUE
+	LDX HOLD			; the first picture: the schedule starts now
+	BEQ IRQ_END
+	STA HOLD
+	STA ACC
+IRQ_END
+	JMP $EA81
+
+; RESTORE: ignore.
+NMI_HANDLER
+	RTI
+
+; $DD00 bits for VIC banks 0, 1 and 2.
+BANKBITS
+	.byte %11, %10, %01
+
+MAGIC
+	.byte $43, $56, $44, $32		; "CVD2"
+
+FPS	.byte 0
+HOLD	.byte 0				; 1 until the first picture is shown
+REMAIN	.word 0				; pictures still to receive
+WBUF	.byte 0				; bitmap being filled
+SBUF	.byte 0				; bitmap shown next
+
+HEADER
+	.fill VIDEO_CHUNK, 0
 
 ; Local copy of the media file path recovered from FILE_PATH_SHADOW ($FF00).
 MEDIAPATH_BUF
-	.FILL FILE_PATH_SHADOW_MAX, 0
+	.fill FILE_PATH_SHADOW_MAX, 0
 
-CVD_HELPER_END
+CVD_CODE_END
 
-.if CVD_LOW_CODE_END > $2000
-	.error "CVD low code overlaps bitmap buffer 0"
-.endif
-
-.if CVD_HELPER_END > $D000
-	.error "CVD helper segment exceeds $C000-$CFFF"
-.endif
-
-.if CVD_COLORCOPY_START < $4800 || CVD_COLORCOPY_END > $6000
-	.error "CVD color-copy segment exceeds $4800-$5FFF"
+.if CVD_CODE_END > VIDEO_B0
+	.error "CVD player overlaps bitmap 0"
 .endif

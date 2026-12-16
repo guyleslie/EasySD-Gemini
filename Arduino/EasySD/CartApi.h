@@ -62,7 +62,7 @@
 #define COMMAND_INVOKE_WITH_NAME    23
 #define COMMAND_INVOKE_WITH_INDEX   24  // menu-only: launch by current page + row index
 #define COMMAND_STREAM              25
-#define COMMAND_NI_STREAM           26
+#define COMMAND_VIDEO_STREAM        26  // CvdPlayer: interrupt-driven, chunked, READY/BUSY markers
 #define COMMAND_READ_NEXT_CHUNK     27  // NMI-buffered chunk transfer (MK3 WAV path)
 #define COMMAND_END_TALKING         30
 #define COMMAND_EXIT_TO_MENU        31
@@ -83,7 +83,7 @@
 // EasySD runs on ATmega328P with only 2 KB SRAM. Cold boot stability depends on
 // keeping enough stack/slack for SD init, logging, and C64 reset release.
 //
-// IO2 streaming, NI streaming, and command argument parsing are mutually
+// IO2 streaming, video streaming, and command argument parsing are mutually
 // exclusive at runtime. Their backing buffers are overlaid in a single union
 // in CartApi.cpp (sharedBuf) so only max(128, 400, 130) = 400 bytes of SRAM
 // are consumed instead of 128+400+130 = 658 bytes.
@@ -94,6 +94,15 @@
 #define MAX_ARGUMENTS_LENGTH   128
 #define DOUBLE_BUFFER_SIZE      64
 #define NON_INTERRUPTED_BUFFER_SIZE 400
+// The video stream sends the file in chunks from the two halves of the
+// 400-byte buffer. VIDEO_READY and VIDEO_BUSY go out before every chunk and
+// must match Common/EasySD.inc; BUSY is any value but READY.
+#define VIDEO_CHUNK (NON_INTERRUPTED_BUFFER_SIZE / 2)
+#define VIDEO_READY 0x5A
+#define VIDEO_BUSY  0x00
+// The C64 waits up to one picture period for a free bitmap without strobing,
+// 200 ms at the converter's slowest 5 fps; anything longer has stopped.
+#define VIDEO_TIMEOUT_MS 300
 
 class CartApi {
 
@@ -134,7 +143,7 @@ class CartApi {
   void HandleKoalaInvokeFromOpenFile(char* returnPath);
   void HandleKoalaInvoke(const char* mediaPath, char* returnPath);
   void HandleStream();
-  void HandleNonInterruptedStream();
+  void HandleVideoStream();
   void HandleReadNextChunk();
 
   void AbortLaunch();

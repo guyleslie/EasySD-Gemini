@@ -131,8 +131,8 @@
     #ifndef LOG_ENABLE_ERR
       #define LOG_ENABLE_ERR    1
     #endif
-    #ifndef LOG_ENABLE_NI
-      #define LOG_ENABLE_NI     1  // CVD non-interrupted stream diagnostics
+    #ifndef LOG_ENABLE_VIDEO
+      #define LOG_ENABLE_VIDEO  1  // CVD video stream start and end
     #endif
     #ifndef LOG_ENABLE_TS
       #define LOG_ENABLE_TS     1  // millis() timestamp at the start of each line
@@ -157,8 +157,8 @@
     #define LOG_ENABLE_LOAD   0
     #undef  LOG_ENABLE_ERR
     #define LOG_ENABLE_ERR    1
-    #undef  LOG_ENABLE_NI
-    #define LOG_ENABLE_NI     0
+    #undef  LOG_ENABLE_VIDEO
+    #define LOG_ENABLE_VIDEO  0
     #undef  LOG_ENABLE_TS
     #define LOG_ENABLE_TS     0
     #undef  LOG_ENABLE_TRACE
@@ -263,18 +263,15 @@
   #endif
 
   //============================================================================
-  // CVD / non-interrupted stream diagnostics
+  // CVD video stream. Never while the C64 is taking bytes: the polled UART
+  // holds the main loop for ~5 ms per line, longer than a chunk lasts.
   //============================================================================
-  #if LOG_ENABLE_NI
-    #define LOG_NI_START() do { easysdLogPuts_P(PSTR("[NI  ] start")); easysdLogNewline(); } while(0)
-    #define LOG_NI_BLOCK_SIZE(bytes) do { easysdLogPuts_P(PSTR("[NI  ] block=")); easysdLogVal(bytes); easysdLogNewline(); } while(0)
-    #define LOG_NI_FIRST_TIMEOUT() do { easysdLogPuts_P(PSTR("[NI  ] first-byte timeout")); easysdLogNewline(); } while(0)
-    #define LOG_NI_EXIT(reason) do { easysdLogPuts_P(PSTR("[NI  ] exit " reason)); easysdLogNewline(); } while(0)
+  #if LOG_ENABLE_VIDEO
+    #define LOG_VIDEO_START() do { easysdLogPuts_P(PSTR("[VID ] start")); easysdLogNewline(); } while(0)
+    #define LOG_VIDEO_EXIT() do { easysdLogPuts_P(PSTR("[VID ] end")); easysdLogNewline(); } while(0)
   #else
-    #define LOG_NI_START() ((void)0)
-    #define LOG_NI_BLOCK_SIZE(bytes) ((void)0)
-    #define LOG_NI_FIRST_TIMEOUT() ((void)0)
-    #define LOG_NI_EXIT(reason) ((void)0)
+    #define LOG_VIDEO_START() ((void)0)
+    #define LOG_VIDEO_EXIT() ((void)0)
   #endif
 
 #else
@@ -303,10 +300,8 @@
   #define LOG_LOAD_READ_NO_FILE() ((void)0)
   #define LOG_LOAD_INFO_NO_FILE() ((void)0)
   #define LOG_LOAD_SD_FAIL()    ((void)0)
-  #define LOG_NI_START()        ((void)0)
-  #define LOG_NI_BLOCK_SIZE(bytes) ((void)0)
-  #define LOG_NI_FIRST_TIMEOUT() ((void)0)
-  #define LOG_NI_EXIT(reason)   ((void)0)
+  #define LOG_VIDEO_START()     ((void)0)
+  #define LOG_VIDEO_EXIT()      ((void)0)
 
 #endif // EASYSD_DEBUG_SERIAL || EASYSD_RELEASE_LOG
 

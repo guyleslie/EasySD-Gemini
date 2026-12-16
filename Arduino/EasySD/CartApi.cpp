@@ -13,10 +13,10 @@ extern SdFat  sd;
 extern DirFunction dirFunc;
 extern CartInterface cartInterface;
 
-// Shared SRAM overlay — IO2 streaming, NI streaming, and command argument
+// Shared SRAM overlay — IO2 streaming, video streaming, and command argument
 // parsing are mutually exclusive at runtime.  Their buffers live in one union
 // so only max(128, 400, 130) = 400 bytes are consumed instead of 658.
-// Safety: every Handle*() copies Arguments to locals BEFORE touching stream/NI
+// Safety: every Handle*() copies Arguments to locals BEFORE touching the stream
 // buffers, so the overlap never causes data loss.
 static constexpr uint8_t PAGE_ROWS = 21;
 static_assert(sizeof(DirSortSlot) * PAGE_ROWS <= NON_INTERRUPTED_BUFFER_SIZE, "sort buffer overflow");
@@ -45,7 +45,7 @@ static uint8_t s_pageSize;
 static Boundary& boundary(uint8_t page) { return s_boundaries[page % 16]; }
 static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
-// During command handling the NI buffer is idle. Leave args[0..129]
+// During command handling the stream buffer is idle. Leave args[0..129]
 // intact, even when walking a path. CRT validation uses bytes 194..273.
 // KOA can reuse the SFN space once both files have been opened.
 static char* const pathScratch = (char*)sharedBuf.ni + 130;
@@ -66,16 +66,6 @@ static uint16_t ReadAndPadBuffer(File &file, uint8_t *buffer, uint16_t length, u
   }
 
   return (uint16_t)readCount;
-}
-
-static bool ReadAndPadFinalAware(File &file, uint8_t *buffer, uint16_t length, uint8_t padValue) {
-  const uint16_t readCount = ReadAndPadBuffer(file, buffer, length, padValue);
-
-  // Short reads are padded final blocks. Exact block-size EOF is also final:
-  // without this, an exact 400-byte multiple makes NI wait for one extra C64
-  // IO2 request that the CVD player correctly never sends after its size
-  // counter reaches zero.
-  return readCount < length || file.available() == 0;
 }
 
 static uint16_t FreeAvrSram() {
@@ -287,7 +277,7 @@ void CartApi::HandleOpenFile() {
 
   const char* openName = fileName;
   bool restoreCwd = false;
-  // Reuse NI-buffer tail (bytes 130–193) instead of a local array — saves 64B of
+  // Reuse the stream buffer's tail (bytes 130–193) instead of a local array — saves 64B of
   // stack.  ni[130+] is never active during command dispatch; args occupies only
   // ni[0..129].  All callers of HandleOpenFile are serialised (no re-entrancy).
   char* savedPath = pathScratch;
@@ -1105,8 +1095,8 @@ void CartApi::HandleInvokeWithName() {
   if (!GetArgumentsDynamic(1)) return;
   unsigned int fileNameLength = Arguments[1];
   char * fileName = (char *) &Arguments[2];
-  // Reuse NI-buffer tail (bytes 130-193) instead of a local array; ni[130+] is
-  // beyond the args overlap (ni[0..129]) and is never touched by IO2/NI
+  // Reuse the stream buffer's tail (bytes 130-193) instead of a local array; ni[130+] is
+  // beyond the args overlap (ni[0..129]) and is never touched by WAV or video
   // streaming during command dispatch. Sequential use only.
   char* savedPath = pathScratch;
 
@@ -1299,7 +1289,7 @@ static bool StreamStop() {
 void CartApi::HandleStream() {
 
   // IO2 stream uses sharedBuf.io2.{stream1,stream2} directly; the buffers
-  // are never active at the same time as NI streaming.
+  // are never active at the same time as video streaming.
 
   if (!GetArgumentsStatic(3)) return;
   // Arguments[0] (initial delay) and [1] (byte count) are consumed by protocol
@@ -1384,147 +1374,98 @@ void CartApi::HandleReadNextChunk() {
 }
 
 
-void CartApi::HandleNonInterruptedStream() {
-  uint16_t bufferIndex = 0;
-  uint16_t bufferLength;
-  enum NiExitReason {
-    NI_EXIT_EOF,
-    NI_EXIT_FIRST_BYTE_TIMEOUT,
-    NI_EXIT_IO2_FALL_TIMEOUT,
-    NI_EXIT_IO2_RISE_TIMEOUT
-  };
-  NiExitReason exitReason = NI_EXIT_EOF;
-  // Busy-loop guard while global interrupts are disabled. If IO2 gets stuck
-  // high/low (noise or aborted transfer), we must escape instead of wedging.
-  // ~8-10 cycles per inner iteration on AVR-GCC at -Os → 0xFFFF iterations
-  // ≈ 33-41 ms. That covers byte-to-byte and block-to-block gaps comfortably
-  // (C64 decompression budget is ~12 ms / block; SD refill is ~5-10 ms).
-  // The FIRST byte after PROT_NIStream needs a longer budget: the C64 plugin
-  // (e.g. CvdPlayer) takes ~40 ms (DELAYFRAMES + IRQ vector setup + raster
-  // wait at line 248) before its first JSR NMI_000 fires the very first IO2
-  // strobe. Without an extended first-byte budget the AVR times out and
-  // DisableCartridge()s before the C64 even starts streaming, causing the
-  // plugin to read RAM garbage and hang on a grey screen.
-  const uint16_t IO2_EDGE_TIMEOUT_LOOPS = 0xFFFF;
-  const uint8_t  IO2_FIRST_BYTE_RETRIES = 6;        // 6 × ~35 ms ≈ 210 ms
-  
-  LOG_NI_START();
-  if (!GetArgumentsStatic(1)) {
-    LOG_NI_EXIT("args-timeout");
+// ---------------------------------------------------------------------------
+// Video stream (COMMAND_VIDEO_STREAM, CvdPlayer)
+//
+// The C64 takes one byte per $DF00 strobe, every 18 cycles at most, and reads
+// it from CARTRIDGE_BANK_VALUE at least 14 cycles after the strobe. The /IO2
+// interrupt puts the byte on the page lines (the INT1 vector in
+// CartInterface.cpp) and queues the next one below, so the main loop reads
+// the SD card while the C64 takes bytes.
+//
+// The file goes out in VIDEO_CHUNK-byte chunks from the two halves of
+// sharedBuf.ni. Before every chunk the C64 gets a marker instead of data:
+// VIDEO_READY when the chunk is in SRAM, VIDEO_BUSY while the card is behind.
+// On BUSY the C64 strobes again for the next marker, so a slow card holds the
+// picture back instead of corrupting it.
+//
+// The stream has no end of its own. Past the end of the file the chunks are
+// zeros. The C64 stops strobing after the frame count in the file's header,
+// and the stream ends VIDEO_TIMEOUT_MS later, on SEL or on a C64 reset.
+// ---------------------------------------------------------------------------
+enum : uint8_t { VS_DATA, VS_READY, VS_BUSY };
+static const uint8_t* vsByte;       // the data byte on the page lines
+static const uint8_t* vsEnd;        // end of the chunk being sent
+static uint8_t vsHalf;              // half of sharedBuf.ni being sent
+static uint8_t vsQueued;            // what the next edge puts on the lines
+static volatile uint8_t vsFull[2];  // the main loop fills a half, the interrupt empties it
+static volatile uint8_t vsEdges;    // /IO2 edges, for the idle timeout
+
+static inline uint8_t* VideoHalf(uint8_t half) { return sharedBuf.ni + half * VIDEO_CHUNK; }
+
+extern "C" void __vector_video_stream(void) __attribute__((signal, used, externally_visible));
+void __vector_video_stream(void) {
+  vsEdges++;
+  if (vsQueued == VS_DATA) {
+    if (++vsByte != vsEnd) {
+      SetStreamNext(*vsByte);
+      return;
+    }
+    vsFull[vsHalf] = 0;            // its last byte is on the lines: refill it
+  } else if (vsQueued == VS_READY) {
+    vsHalf ^= 1;                   // the C64 read READY; its next edge takes byte 0
+    vsByte = VideoHalf(vsHalf);
+    vsEnd = vsByte + VIDEO_CHUNK;
+    SetStreamNext(*vsByte);
+    vsQueued = VS_DATA;
     return;
   }
-  uint8_t countOf8Bytes = Arguments[0];  
-
-  if (countOf8Bytes == 0 || countOf8Bytes > NON_INTERRUPTED_BUFFER_SIZE / 8) {
-    LOG_NI_EXIT("invalid-arg");
-    HandleResponse(INVALID_ARGUMENT, 0);
-  } else if (!workingFile.isOpen()) {
-    LOG_NI_EXIT("no-file");
-    HandleResponse(FILE_IS_NOT_OPENED, 0);
-  } else {
-      // Clear the previous command's response immediately. The C64 side is now
-      // in PROT_WaitProcessing and must keep polling zero until the first NI
-      // block is loaded and the AVR is about to arm the IO2 loop.
-      cartInterface.SetPage(0);
-      cartInterface.SetPage(0);
-
-      // Disable receiving interrupt but keep the state of the communication channel on.
-      cartInterface.SoftEndListening();
-      bufferLength = countOf8Bytes * 8;
-      LOG_NI_BLOCK_SIZE(bufferLength);
-      bool stopAfterCurrentBuffer = ReadAndPadFinalAware(workingFile, sharedBuf.ni, bufferLength, 0x00);
-
-      // Only now report success: the first block is resident in SRAM, so the
-      // response means the NI stream can actually be started.
-      HandleResponse(SUCCESSFUL, 0);
-      
-      noInterrupts();
-      uint8_t portDVal = (PORTD & 0x0F);
-      uint8_t portCVal = (PORTC & 0xF0);
-      bool firstByte = true;
-
-      while(1) {
-        for (bufferIndex = 0; bufferIndex < bufferLength; bufferIndex++) {
-            /* Synchronization block for each byte */
-            // Note: We don't use millis() inside the inner loop for speed.
-            // If IO2 stops toggling, the loop counter below aborts the stream.
-            // First byte gets IO2_FIRST_BYTE_RETRIES extra timeout windows to
-            // absorb the C64's IRQ-setup gap; subsequent bytes use the
-            // single-window cap (matches the original timing budget).
-            const uint8_t val = sharedBuf.ni[bufferIndex];
-            const uint8_t outD = portDVal | (val & 0xF0);
-            const uint8_t outC = portCVal | (val & 0x0F);
-            uint8_t retriesLeft = firstByte ? IO2_FIRST_BYTE_RETRIES : 1;
-            uint16_t waitLoops = 0;
-
-            while (PIND & 0x08) {
-               if (++waitLoops == IO2_EDGE_TIMEOUT_LOOPS) {
-                 if (--retriesLeft == 0) {
-                   exitReason = firstByte ? NI_EXIT_FIRST_BYTE_TIMEOUT : NI_EXIT_IO2_FALL_TIMEOUT;
-                   goto ni_out;
-                 }
-                 waitLoops = 0;
-               }
-            }
-
-            waitLoops = 0;
-            while ((PIND & 0x08) == 0) {
-              if (++waitLoops == IO2_EDGE_TIMEOUT_LOOPS) {
-                exitReason = NI_EXIT_IO2_RISE_TIMEOUT;
-                goto ni_out;
-              }
-            }  // Wait for rising edge
-
-            // Match the original IRQHack64 NI-stream handshake: the $DF00
-            // read is only the trigger; the C64 fetches the actual byte from
-            // ROML (CARTRIDGE_BANK_VALUE, $80AB on old ROMs) immediately
-            // afterwards. Precompute above, then
-            // latch the byte as soon as /IO2 returns high.
-            PORTD = outD;
-            PORTC = outC;
-            firstByte = false;
-        }
-
-        if (stopAfterCurrentBuffer) {
-          exitReason = NI_EXIT_EOF;
-          goto ni_out;
-        }
-        
-        // --- Refill the buffer we just finished sending ---
-        // C64 is currently busy processing the 400 bytes we just sent.
-        // interrupts() re-enabled here for SD card stability.
-        // EOF check: short reads are padded and exact block-size EOF is detected
-        // with available()==0, so no synthetic extra block is requested.
-        // The C64 detects end-of-stream via its CVD_SIZE frame counter and will
-        // call PROT_StartTalking to re-establish the session after this exit.
-        interrupts();
-        stopAfterCurrentBuffer = ReadAndPadFinalAware(workingFile, sharedBuf.ni, bufferLength, 0x00);
-        noInterrupts();
-      } 
-
-ni_out:
-      interrupts();
-      cartInterface.DisableCartridge(); // Always return to BASIC-safe bus state
-      cartInterface.StartListening();
-      switch (exitReason) {
-        case NI_EXIT_EOF:
-          LOG_NI_EXIT("eof");
-          break;
-        case NI_EXIT_FIRST_BYTE_TIMEOUT:
-          LOG_NI_FIRST_TIMEOUT();
-          LOG_NI_EXIT("first-byte-timeout");
-          break;
-        case NI_EXIT_IO2_FALL_TIMEOUT:
-          LOG_NI_EXIT("io2-fall-timeout");
-          break;
-        case NI_EXIT_IO2_RISE_TIMEOUT:
-          LOG_NI_EXIT("io2-rise-timeout");
-          break;
-      }
-  }
+  const bool ready = vsFull[vsHalf ^ 1];
+  SetStreamNext(ready ? VIDEO_READY : VIDEO_BUSY);
+  vsQueued = ready ? VS_READY : VS_BUSY;
 }
 
+void CartApi::HandleVideoStream() {
+  if (!workingFile.isOpen()) {
+    HandleResponse(FILE_IS_NOT_OPENED, 0);
+    return;
+  }
+  LOG_VIDEO_START();
+  cartInterface.SoftEndListening();
+  ReadAndPadBuffer(workingFile, VideoHalf(0), VIDEO_CHUNK, 0);
+  ReadAndPadBuffer(workingFile, VideoHalf(1), VIDEO_CHUNK, 0);
+  vsFull[0] = vsFull[1] = 1;
+  vsHalf = 1;                      // the first READY switches to half 0
+  vsQueued = VS_READY;
+  uint8_t fill = 0;                // halves are refilled in the order they went out
+  cartInterface.EnableCartridge();
+  HandleResponse(SUCCESSFUL, 0);
+  // The C64 strobes as soon as it reads SUCCESSFUL. An edge before the next
+  // line is lost; the C64 then reads SUCCESSFUL instead of READY and asks again.
+  cartInterface.StartStream(VIDEO_READY, true);
 
+  uint8_t seen = vsEdges;
+  unsigned long active = millis();
+  for (;;) {
+    if (!vsFull[fill]) {
+      ReadAndPadBuffer(workingFile, VideoHalf(fill), VIDEO_CHUNK, 0);
+      asm volatile("" ::: "memory");  // the bytes are in SRAM before the flag
+      vsFull[fill] = 1;
+      fill ^= 1;
+    }
+    const uint8_t edges = vsEdges;
+    if (edges != seen) {
+      seen = edges;
+      active = millis();
+    } else if (millis() - active > VIDEO_TIMEOUT_MS) {
+      break;
+    }
+    if (!selRead() || cartInterface.ExternalResetActive()) break;
+  }
+  cartInterface.DisableCartridge();  // Always return to BASIC-safe bus state
+  LOG_VIDEO_EXIT();
+  cartInterface.StartListening();
+}
 
 
 int16_t CartApi::AwaitByte(uint16_t timeoutMs) {
@@ -1618,7 +1559,7 @@ void CartApi::HandleApi() {
           case COMMAND_INVOKE_WITH_NAME : HandleInvokeWithName();break;
           case COMMAND_INVOKE_WITH_INDEX : HandleInvokeWithIndex();break;
           case COMMAND_STREAM : HandleStream();break;          
-          case COMMAND_NI_STREAM : HandleNonInterruptedStream(); break;
+          case COMMAND_VIDEO_STREAM : HandleVideoStream(); break;
           case COMMAND_READ_NEXT_CHUNK : HandleReadNextChunk(); break;
           case COMMAND_EXIT_TO_MENU :
             // The plugin return path: did the plugin leave its file open?

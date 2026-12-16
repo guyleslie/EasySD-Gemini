@@ -502,31 +502,23 @@ PROT_Stream
 	JSR PROT_WaitProcessing		
 	RTS	
 
-; Starts non-interrupted (NI) streaming from the currently open file.
-; The micro sends data in bursts of (A * 8) bytes, synchronized to IO2 strobes
-; driven by the C64 receiver (e.g. via NMI handlers). The micro runs this in
-; the foreground with all interrupts disabled for maximum throughput.
-;
-; Fragment count controls the per-iteration buffer size only, NOT total frames.
-; Streaming continues until Arduino hits EOF or its IO2 edge timeout.
-; There is no in-band partial-transfer stop on this path.
-; Exiting the plugin later returns the cartridge interface to menu mode.
-;
-; Max fragment count: 50 (= 400 bytes per burst). Larger values are rejected.
+; Starts the video stream of the open file (CvdPlayer). Carry clear: every
+; $DF00 strobe from now on puts the next byte on CARTRIDGE_BANK_VALUE, to be
+; read at least 14 cycles later. Before every VIDEO_CHUNK bytes comes a
+; marker, VIDEO_READY or, while the card is behind, anything else; strobe
+; again until it is READY. The first strobe returns the first marker.
+; The stream has no end: past the file it sends zeros. The firmware leaves
+; it 300 ms after the last strobe, on SEL or on a C64 reset.
 ;-----------------------------------------
-; Registers In : A (8-byte fragment count, 1..50)
+; Registers In : None
 ; Registers Used : A, X, Y
-; Registers Out : A (Status of operation)
+; Registers Out : A (Status of operation), carry set on error
 ;-----------------------------------------
-PROT_NIStream
-	PHA
-	LDA #COMMAND_NI_STREAM
-	JSR PROT_Send	
-	PLA
+PROT_VideoStream
+	LDA #COMMAND_VIDEO_STREAM
 	JSR PROT_Send
-	
-	JSR PROT_WaitProcessing		
-	RTS	
+	JSR PROT_WaitProcessing
+	RTS
 	
 	
 ; Ends talking and exits to menu

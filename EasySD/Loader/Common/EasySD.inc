@@ -21,7 +21,7 @@ COMMAND_CREATE_DIR 	  = 13
 COMMAND_INVOKE_WITH_NAME  = 23
 COMMAND_INVOKE_WITH_INDEX = 24   ; Menu-only PRG launch by page + row index
 COMMAND_STREAM		  = 25
-COMMAND_NI_STREAM 	  = 26
+COMMAND_VIDEO_STREAM	  = 26   ; CvdPlayer, see PROT_VideoStream
 COMMAND_END_TALKING  	  = 30
 COMMAND_EXIT_TO_MENU  	  = 31
 COMMAND_CHANGE_DIR_INDEX  = 33   ; Menu-only directory change by page + row index
@@ -75,6 +75,11 @@ KERNAL_STATUS 		  = $90
 FILE_LENGTH               = KERNAL_FILENAME_LENGTH
 FILENAME_LOW              = KERNAL_FILENAME_LOW
 FILENAME_HIGH   	  = KERNAL_FILENAME_HIGH
+
+; Video stream markers, one before every VIDEO_CHUNK bytes. Must match
+; VIDEO_READY / VIDEO_CHUNK in Arduino/EasySD/CartApi.h.
+VIDEO_READY		  = $5A
+VIDEO_CHUNK		  = 200
 
 ; Other
 MODULATION_ADDRESS	  = $DF00

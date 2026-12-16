@@ -29,12 +29,15 @@ inline bool selRead() { return analogRead(SEL) >= 512; }
 // GPIOR0 bit that sends /IO2 edges to the IO2 stream instead of the command
 // receiver. See the INT1 handler in CartInterface.cpp.
 #define IO2_MODE_STREAM 0
+// GPIOR0 bit, together with IO2_MODE_STREAM: the stream is the video stream.
+#define IO2_MODE_VIDEO 1
 
 // Queue the byte the next stream edge puts on the page lines, as the PIND and
 // PINC toggle masks the INT1 handler writes. The masks are taken against the
 // lines as they are now, so a stray write to the page ports costs one sample,
-// not the rest of the stream.
-inline void SetStreamNext(uint8_t value) {
+// not the rest of the stream. Always inline: called from an interrupt, a call
+// makes the handler save every call-clobbered register.
+__attribute__((always_inline)) inline void SetStreamNext(uint8_t value) {
   GPIOR1 = (PORTD ^ value) & 0xF0;
   GPIOR2 = (PORTC ^ value) & 0x0F;
 }
@@ -93,8 +96,9 @@ class CartInterface {
   void ResetReceiveNoStateChange();
   void StartListening();
   void EndListening();
-  // Hand /IO2 edges to the IO2 stream; `first` goes out on the first edge.
-  void StartStream(uint8_t first);
+  // Hand /IO2 edges to the IO2 or the video stream; `first` goes out on the
+  // first edge.
+  void StartStream(uint8_t first, bool video = false);
 
   void SoftStartListening();
   void SoftEndListening();

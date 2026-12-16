@@ -103,7 +103,7 @@ static void ReceiveInterrupt() {
 // ---------------------------------------------------------------------------
 // The /IO2 interrupt (INT1 on D3), written by hand instead of attachInterrupt().
 //
-// One vector serves both uses of /IO2; IO2_MODE_STREAM in GPIOR0 selects:
+// One vector serves all uses of /IO2; IO2_MODE_STREAM in GPIOR0 selects:
 // - Command receive: ReceiveInterrupt() above decodes the bit gaps.
 // - IO2 stream (WavPlayer): the C64 reads CARTRIDGE_BANK_VALUE 10 cycles after
 //   its $DF00 strobe in DigiMax mode (15 in SID mode), and the byte has to be on the
@@ -115,6 +115,9 @@ static void ReceiveInterrupt() {
 //   PINx bit toggles that PORTx bit. That takes one register and no flags, so
 //   nothing else is saved first. The rest of the work runs after it in a normal
 //   handler, __vector_io2_stream() in CartApi.cpp.
+// - Video stream (CvdPlayer), IO2_MODE_VIDEO also set: the same page change,
+//   then __vector_video_stream() in CartApi.cpp queues the next byte. The C64
+//   reads 14 cycles after its strobe.
 // The tails are named __vector_* only so avr-gcc does not warn about a
 // misspelled signal handler; nothing but the INT1 vector jumps to them.
 // GPIOR0-2 are otherwise unused: neither the Arduino core nor SdFat touch them.
@@ -134,9 +137,12 @@ ISR(INT1_vect, ISR_NAKED) {
     "in   r24, %[maskC]        \n\t"
     "out  %[pinC], r24         \n\t"
     "pop  r24                  \n\t"
+    "sbic %[mode], %[video]    \n\t"
+    "jmp  __vector_video_stream\n\t"
     "jmp  __vector_io2_stream  \n\t"
     :
     : [mode] "I" (_SFR_IO_ADDR(GPIOR0)), [stream] "I" (IO2_MODE_STREAM),
+      [video] "I" (IO2_MODE_VIDEO),
       [maskD] "I" (_SFR_IO_ADDR(GPIOR1)), [maskC] "I" (_SFR_IO_ADDR(GPIOR2)),
       [pinD] "I" (_SFR_IO_ADDR(PIND)), [pinC] "I" (_SFR_IO_ADDR(PINC)));
 }
@@ -152,17 +158,17 @@ static void io2On() {
 
 static void io2Off() {
   EIMSK &= ~_BV(INT1);
-  GPIOR0 &= ~_BV(IO2_MODE_STREAM);
+  GPIOR0 &= ~(_BV(IO2_MODE_STREAM) | _BV(IO2_MODE_VIDEO));
 }
 
 static void io2Listen() {
-  GPIOR0 &= ~_BV(IO2_MODE_STREAM);
+  GPIOR0 &= ~(_BV(IO2_MODE_STREAM) | _BV(IO2_MODE_VIDEO));
   io2On();
 }
 
-void CartInterface::StartStream(uint8_t first) {
+void CartInterface::StartStream(uint8_t first, bool video) {
   SetStreamNext(first);
-  GPIOR0 |= _BV(IO2_MODE_STREAM);
+  GPIOR0 = (GPIOR0 & ~_BV(IO2_MODE_VIDEO)) | _BV(IO2_MODE_STREAM) | (video ? _BV(IO2_MODE_VIDEO) : 0);
   io2On();
 }
 

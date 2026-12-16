@@ -639,24 +639,31 @@ def read_irq_loader_placeholder_positions(label_file: Path) -> list[int]:
 
 
 def validate_cvd_memory_layout(label_file: Path) -> None:
+    """Check the CvdPlayer's fixed buffers and that no code lands in them.
+
+    Three bitmaps with their screens, one per VIC bank, and the whole player
+    below the first bitmap.
+    """
     symbols = read_64tass_labels(label_file)
 
     expected = {
-        "PICTURE_LO": 0x2000,
         "VIDEO_B0": 0x2000,
-        "PICTURE_HI": 0x6000,
         "VIDEO_B1": 0x6000,
-        "COLORBUFFER": 0x4000,
-        "SCREEN_HI": 0x4400,
-        "CVD_COLORCOPY_START": 0x4800,
-        "TRANSFERBUFFER": 0xA000,
-        "FILEINFOBUFFER": 0xA000,
+        "VIDEO_B2": 0xA000,
+        "SCREEN_B0": 0x0400,
+        "SCREEN_B1": 0x4400,
+        "SCREEN_B2": 0x8400,
     }
-    missing_expected = [name for name in expected if name not in symbols]
-    if missing_expected:
-        raise SystemExit(
-            f"ERROR: CVD layout guard missing symbols in {label_file}: {', '.join(missing_expected)}"
-        )
+    critical = [
+        "INIT", "INIT_GFX", "ENABLEDISPLAY", "START_IRQ", "IRQ_HANDLER",
+        "RECV_HEADER", "RECV_B0", "RECV_B1", "RECV_B2", "MEDIAPATH_BUF",
+        "CVD_CODE_END", "ERROR_OPENING_FILE", "CVD_DONE",
+        "PROT_StartTalking", "PROT_EndTalking", "PROT_SetNameZ", "PROT_OpenFile",
+        "PROT_CloseFile", "PROT_VideoStream", "PROT_ExitToMenu",
+    ]
+    missing = [name for name in [*expected, *critical] if name not in symbols]
+    if missing:
+        raise SystemExit(f"ERROR: CVD layout guard missing symbols in {label_file}: {', '.join(missing)}")
 
     wrong = [
         f"{name}=${symbols[name]:04X} expected ${addr:04X}"
@@ -666,31 +673,13 @@ def validate_cvd_memory_layout(label_file: Path) -> None:
     if wrong:
         raise SystemExit("ERROR: CVD fixed memory layout changed: " + "; ".join(wrong))
 
-    critical = [
-        "INIT", "ENABLEDISPLAY", "INIT_GFX_MEM", "SET_LO_COLOR", "SET_HI_COLOR",
-        "SETMULTICOLOR", "COPYCOLOR", "MEDIAPATH_BUF", "ENDOFEXECUTABLE",
-        "CVD_LOW_CODE_END", "CVD_HELPER_END", "SIMPLEHANDLER", "WAITFRAMES",
-        "PREPAREJMPTAB", "OUTCOPY", "ERROR_OPENING_FILE", "CVD_DONE",
-        "NMI_000", "PROT_StartTalking", "PROT_EndTalking", "PROT_SetNameZ",
-        "PROT_OpenFile", "PROT_CloseFile", "PROT_GetInfoForFile",
-        "PROT_NIStream", "PROT_ExitToMenu",
-    ]
-    missing_critical = [name for name in critical if name not in symbols]
-    if missing_critical:
-        raise SystemExit(
-            f"ERROR: CVD layout guard missing critical symbols in {label_file}: {', '.join(missing_critical)}"
-        )
-
-    layout_markers = ["CVD_COLORCOPY_END"]
-    missing_markers = [name for name in layout_markers if name not in symbols]
-    if missing_markers:
-        raise SystemExit(
-            f"ERROR: CVD layout guard missing segment markers in {label_file}: {', '.join(missing_markers)}"
-        )
-
     forbidden_ranges = [
-        (0x2000, 0x3FFF, "bitmap buffer 0"),
-        (0x6000, 0x7FFF, "bitmap buffer 1"),
+        (0x0400, 0x07FF, "screen 0"),
+        (0x2000, 0x3FFF, "bitmap 0"),
+        (0x4400, 0x47FF, "screen 1"),
+        (0x6000, 0x7FFF, "bitmap 1"),
+        (0x8400, 0x87FF, "screen 2"),
+        (0xA000, 0xBFFF, "bitmap 2"),
     ]
     violations: list[str] = []
     for name in critical:
@@ -698,15 +687,8 @@ def validate_cvd_memory_layout(label_file: Path) -> None:
         for start, end, label in forbidden_ranges:
             if start <= addr <= end:
                 violations.append(f"{name}=${addr:04X} in {label}")
-
-    if symbols["CVD_LOW_CODE_END"] > 0x2000:
-        violations.append(f"CVD_LOW_CODE_END=${symbols['CVD_LOW_CODE_END']:04X} exceeds $2000")
-    if symbols["CVD_HELPER_END"] > 0xD000:
-        violations.append(f"CVD_HELPER_END=${symbols['CVD_HELPER_END']:04X} exceeds $C000-$CFFF")
-    if not (0x4800 <= symbols["COPYCOLOR"] < 0x6000):
-        violations.append(f"COPYCOLOR=${symbols['COPYCOLOR']:04X} outside $4800-$5FFF")
-    if symbols["CVD_COLORCOPY_END"] > 0x6000:
-        violations.append(f"CVD_COLORCOPY_END=${symbols['CVD_COLORCOPY_END']:04X} exceeds $4800-$5FFF")
+    if symbols["CVD_CODE_END"] > 0x2000:
+        violations.append(f"CVD_CODE_END=${symbols['CVD_CODE_END']:04X} exceeds $2000")
 
     if violations:
         raise SystemExit("ERROR: CVD memory layout guard failed: " + "; ".join(violations))
@@ -1062,7 +1044,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         #   DIR=1   directory navigation and paging (page base, watermark)
         #   FILE=1  file open (with name) / open failure / close
         #   LOAD=0  legacy [LOAD] lines, duplicated by the SYS/FILE lines
-        #   NI=0    CVD NI stream diagnostics
+        #   VIDEO=0 CVD video stream start and end
         #   PRG=0   PRG-loader internal traces
         #   PROTO=0 reserved category, no log calls in code
         #   TS=1    millis() timestamp at the start of every line
@@ -1070,7 +1052,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         # See Arduino/EasySD/EasySDLog.h for the full list of LOG_ENABLE_* flags.
         log_flags = (
             "-DLOG_ENABLE_SYS=1 -DLOG_ENABLE_SD=1 -DLOG_ENABLE_DIR=1 "
-            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_NI=0 "
+            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_VIDEO=0 "
             "-DLOG_ENABLE_PRG=0 -DLOG_ENABLE_PROTO=0 "
             "-DLOG_ENABLE_TS=1 -DLOG_ENABLE_TRACE=1"
         )

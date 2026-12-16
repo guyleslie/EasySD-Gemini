@@ -4,16 +4,17 @@ cvd_convert.py — Convert MP4/AVI to C64 CVD format for EasySD CvdPlayer.
 
 Usage:
     python Tools/cvd_convert.py input.mp4 VIDEO.CVD
+    python Tools/cvd_convert.py input.mp4 VIDEO.CVD --fps 10
     python Tools/cvd_convert.py input.mp4 VIDEO.CVD --dither
     python Tools/cvd_convert.py input.mp4 VIDEO.CVD --levels 2 --threshold 100
     python Tools/cvd_convert.py --info input.mp4
 
 Pixels are four greys by default: black, dark grey, light grey and white, one
-per multicolour bit pair. --levels 2 gives the old black-and-white output.
+per multicolour bit pair. --levels 2 gives black and white.
 
-CVD format: flat binary, 4000 bytes/logical video frame
-(10 stream blocks x 400 bytes/block).
-See EasySD/Plugins/CvdPlayer/CvdPlayer.s for the full format spec.
+CVD format, version 2: a 200-byte header ("CVD2", pictures per second, number
+of pictures), then 3200 bytes per 160x80 picture, in the order the player
+stores them. See EasySD/Plugins/CvdPlayer/CvdPlayer.s for the full spec.
 """
 
 import argparse
@@ -24,32 +25,26 @@ import time
 
 # ── CVD format constants ─────────────────────────────────────────────────────
 
-FRAME_WIDTH      = 160
-FRAME_HEIGHT     = 80
-FPS              = 5
-BLOCKS_PER_FRAME = 10
-BYTES_PER_BLOCK  = 400
-BYTES_PER_FRAME  = BLOCKS_PER_FRAME * BYTES_PER_BLOCK  # 4000
+FRAME_WIDTH    = 160
+FRAME_HEIGHT   = 80
+DEFAULT_FPS    = 15
+MIN_FPS        = 5     # the firmware ends the stream after 300 ms without a strobe
+MAX_FPS        = 50    # one picture per PAL frame
+HEADER_BYTES   = 200   # VIDEO_CHUNK: the header is the stream's first chunk
+MAGIC          = b"CVD2"
+MAX_PICTURES   = 0xFFFF
 
-# Stream block layout offsets (see TRANSFERDATAINNER macro in FGStuff.s)
-#   Quadrant 0 ($000-$04F): first C64 char row, left  20 cells
-#   Quadrant 1 ($050-$09F): first C64 char row, right 20 cells
-#   Quadrant 2 ($0A0-$0EF): second C64 char row, left  20 cells
-#   Quadrant 3 ($0F0-$13F): second C64 char row, right 20 cells
-#   $140-$167: Screen RAM colors for both C64 char rows in this block
-#   $168-$18F: D800 color RAM cache for both C64 char rows in this block
-QUADRANT_OFFSETS = [0x000, 0x050, 0x0A0, 0x0F0]
-SCREEN_OFFSET    = 0x140
-COLOR_OFFSET     = 0x168
+# The player stores picture byte k at bitmap offset 2k and 2k+1 from
+# character row 3, taking the 25 bitmap pages of each byte pair in turn.
+PAGES          = 25
+STEPS          = 128   # byte pairs per bitmap page
+BYTES_PER_PICTURE = PAGES * STEPS   # 3200
 
-# Every block sets the same colours for its cells, so each multicolour bit
-# pair is one grey, from dark to light:
-#   00 = $D021 background, black (the player sets it)
+# Each multicolour bit pair is one grey, from dark to light:
+#   00 = $D021 background, black
 #   01 = screen RAM high nibble, $B dark grey
 #   10 = screen RAM low nibble,  $F light grey
 #   11 = colour RAM low nibble,  $1 white
-SCREEN_BYTE = 0xBF
-COLOR_BYTE  = 0x01
 # Those colours' sRGB grey values in the Colodore palette, used to pick the
 # nearest one for each pixel.
 GREY_LEVELS = (0, 74, 178, 255)
@@ -65,6 +60,9 @@ def parse_args():
     ap.add_argument("output", nargs="?",
                     help="Output CVD file (e.g. VIDEO.CVD). "
                          "Omit when using --info.")
+    ap.add_argument("--fps", type=int, default=DEFAULT_FPS, metavar="N",
+                    help=f"Pictures per second, {MIN_FPS}-{MAX_FPS} "
+                         f"(default: {DEFAULT_FPS})")
     ap.add_argument("--dither", action="store_true",
                     help="Apply Floyd-Steinberg dithering (better gradients)")
     ap.add_argument("--levels", type=int, choices=(2, 4), default=4,
@@ -75,7 +73,10 @@ def parse_args():
                          "(default: 128; pixel >= N → white)")
     ap.add_argument("--info", action="store_true",
                     help="Show video info only, do not convert")
-    return ap.parse_args()
+    args = ap.parse_args()
+    if not MIN_FPS <= args.fps <= MAX_FPS:
+        ap.error(f"--fps must be {MIN_FPS}-{MAX_FPS}")
+    return args
 
 # ── ffprobe / ffmpeg helpers ──────────────────────────────────────────────────
 
@@ -106,12 +107,12 @@ def probe_video(path):
         sys.exit(1)
 
 
-def extract_frames(path):
+def extract_frames(path, fps):
     """Generator: yield raw 160x80 grayscale frames as bytes objects."""
     cmd = [
         "ffmpeg", "-i", path,
         "-vf",
-        f"fps={FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=lanczos,format=gray",
+        f"fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=lanczos,format=gray",
         "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
         "-loglevel", "error",
     ]
@@ -179,58 +180,27 @@ def quantise(raw_frame, quantiser, dither):
 
 # ── CVD encoding ─────────────────────────────────────────────────────────────
 
-def encode_block(fields, y_pair):
-    """
-    Encode one 400-byte CVD stream block for row group y_pair (0..9).
-
-    fields: 160x80 multicolour bit pairs (0..3), row by row.
-    y_pair: block index within the logical video frame (0 = top, 9 = bottom).
-
-    Block covers y_vid rows [y_pair*8 .. y_pair*8+7], which map to two
-    C64 character rows. Each logical video row becomes two duplicated
-    physical scan lines on the C64 bitmap.
-
-    Screen RAM ($140-$167) and D800 colour ($168-$18F) hold SCREEN_BYTE and
-    COLOR_BYTE for every cell, which makes the four bit pairs four greys.
-    """
-    block = bytearray(BYTES_PER_BLOCK)
-
-    for x in range(40):
-        block[SCREEN_OFFSET + x] = SCREEN_BYTE
-        block[COLOR_OFFSET + x] = COLOR_BYTE
-
-    # Bitmap quadrants
-    for local_y in range(8):
-        char_row_in_pair = local_y >> 2   # 0 = char_row_A (local_y 0-3)
-                                          # 1 = char_row_B (local_y 4-7)
-        scan_pair        = local_y & 3   # 0-3: which scan-line pair in the char cell
-        y_vid = y_pair * 8 + local_y
-
-        for x_vid in range(FRAME_WIDTH):
-            char_col     = x_vid >> 2    # 0..39: which character column
-            pixel_in_char = x_vid & 3   # 0..3: which 2-bit slot within the byte
-
-            half         = 1 if char_col >= 20 else 0
-            char_in_half = char_col - half * 20   # 0..19 within the left/right half
-
-            # quadrant index:  char_row_in_pair * 2 + half  →  0..3
-            quadrant = (char_row_in_pair << 1) | half
-            x_in_q   = char_in_half * 4 + scan_pair
-            byte_off  = QUADRANT_OFFSETS[quadrant] + x_in_q
-
-            # bit_shift: 6 for pixel 0 (leftmost), 4, 2, 0 for pixels 1-3
-            bit_shift = 6 - (pixel_in_char << 1)
-            block[byte_off] |= fields[y_vid * FRAME_WIDTH + x_vid] << bit_shift
-
-    return bytes(block)
+def picture_position(row, cell, pair):
+    """File position, within a picture, of the byte for pixel row `row`'s
+    four pixels in character column `cell`; `pair` = row % 4."""
+    k = (row // 4) * 160 + cell * 4 + pair   # bitmap order: offset 2k from row 3
+    return (k % STEPS) * PAGES + k // STEPS
 
 
-def encode_frame(fields):
-    """Encode one full video frame → 4000 bytes (10 CVD blocks)."""
-    return b"".join(
-        encode_block(fields, y_pair)
-        for y_pair in range(BLOCKS_PER_FRAME)
-    )
+def encode_picture(fields):
+    """One 160x80 picture of bit pairs → 3200 bytes in the player's order."""
+    out = bytearray(BYTES_PER_PICTURE)
+    for y in range(FRAME_HEIGHT):
+        line = fields[y * FRAME_WIDTH:(y + 1) * FRAME_WIDTH]
+        for cell in range(40):
+            p = line[cell * 4:cell * 4 + 4]
+            out[picture_position(y, cell, y % 4)] = (
+                (p[0] << 6) | (p[1] << 4) | (p[2] << 2) | p[3])
+    return bytes(out)
+
+
+def header(fps, pictures):
+    return (MAGIC + bytes([fps]) + pictures.to_bytes(2, "little")).ljust(HEADER_BYTES, b"\0")
 
 # ── Progress display ──────────────────────────────────────────────────────────
 
@@ -246,7 +216,7 @@ def _progress(frame_count, total_frames, elapsed):
         total_s = "?"
     bar  = "#" * filled + "-" * (bar_w - filled)
     rate = frame_count / elapsed if elapsed > 0 else 0.0
-    written_kb = frame_count * BYTES_PER_FRAME / 1024
+    written_kb = frame_count * BYTES_PER_PICTURE / 1024
     print(
         f"\rFrame {frame_count:4d}/{total_s:<5s} [{bar}]"
         f"  {rate:5.1f} enc-fps  {written_kb:6.0f} KB",
@@ -255,20 +225,20 @@ def _progress(frame_count, total_frames, elapsed):
 
 # ── Main pipeline ─────────────────────────────────────────────────────────────
 
-def convert(input_path, output_path, dither, levels, threshold):
+def convert(input_path, output_path, fps, dither, levels, threshold):
     duration, fps_str = probe_video(input_path)
-    total_frames = int(duration * FPS) if duration > 0 else 0
+    total_frames = min(int(duration * fps), MAX_PICTURES) if duration > 0 else 0
 
     print(f"Input:     {input_path}")
     print(f"Source:    {fps_str} fps,  {duration:.1f}s")
     print(f"Output:    {output_path}")
     quant = "Floyd-Steinberg dither" if dither else (
         f"threshold={threshold}" if levels == 2 else "nearest grey")
-    print(f"CVD:      {FPS} fps, {FRAME_WIDTH}x{FRAME_HEIGHT}, "
+    print(f"CVD:       {fps} fps, {FRAME_WIDTH}x{FRAME_HEIGHT}, "
           f"{levels} greys, {quant}")
     if total_frames > 0:
         print(f"Estimated: {total_frames} frames, "
-              f"{total_frames * BYTES_PER_FRAME / 1024:.0f} KB")
+              f"{total_frames * BYTES_PER_PICTURE / 1024:.0f} KB")
     print()
 
     quantiser = make_quantiser(levels, threshold)
@@ -277,20 +247,26 @@ def convert(input_path, output_path, dither, levels, threshold):
 
     try:
         with open(output_path, "wb") as out_f:
-            for raw_frame in extract_frames(input_path):
+            out_f.write(header(fps, 0))
+            for raw_frame in extract_frames(input_path, fps):
+                if frame_count == MAX_PICTURES:
+                    print(f"\nStopping at {MAX_PICTURES} frames, the most a CVD holds.")
+                    break
                 fields = quantise(raw_frame, quantiser, dither)
-                out_f.write(encode_frame(fields))
+                out_f.write(encode_picture(fields))
                 frame_count += 1
 
                 elapsed = time.monotonic() - start
                 _progress(frame_count, total_frames, elapsed)
+            out_f.seek(0)
+            out_f.write(header(fps, frame_count))
 
     except KeyboardInterrupt:
         print("\nInterrupted.")
         sys.exit(1)
 
     elapsed = time.monotonic() - start
-    size_kb = frame_count * BYTES_PER_FRAME / 1024
+    size_kb = (HEADER_BYTES + frame_count * BYTES_PER_PICTURE) / 1024
     print(f"\nDone: {frame_count} frames, {size_kb:.0f} KB"
           f"  ({elapsed:.1f}s, {frame_count/elapsed:.1f} fps)")
 
@@ -300,12 +276,12 @@ def main():
 
     if args.info:
         duration, fps_str = probe_video(args.input)
-        total_cvd = int(duration * FPS) if duration > 0 else 0
+        total_cvd = int(duration * args.fps) if duration > 0 else 0
         print(f"File:          {args.input}")
         print(f"Source FPS:    {fps_str}")
         print(f"Duration:      {duration:.1f}s")
-        print(f"CVD frames:   {total_cvd}  (at {FPS} fps)")
-        print(f"CVD size:     {total_cvd * BYTES_PER_FRAME / 1024:.0f} KB")
+        print(f"CVD frames:    {total_cvd}  (at {args.fps} fps)")
+        print(f"CVD size:      {(HEADER_BYTES + total_cvd * BYTES_PER_PICTURE) / 1024:.0f} KB")
         return
 
     if args.output is None:
@@ -313,7 +289,7 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    convert(args.input, args.output, args.dither, args.levels, args.threshold)
+    convert(args.input, args.output, args.fps, args.dither, args.levels, args.threshold)
 
 
 if __name__ == "__main__":
