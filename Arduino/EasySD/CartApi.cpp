@@ -1827,13 +1827,16 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
     // plugin's PROT_StartTalking got (0=IDLE, 1-3=IDENTIFIER_n_OK,
     // 5=IN_TRANSMISSION). Logged only after the loop: before
     // IN_TRANSMISSION each identifier bit is decoded here by polling, and a
-    // 5 ms UART line inside the loop would drop bits.
+    // 5 ms UART line inside the loop would drop bits. For the same reason an
+    // identifier still arriving at 250 ms is waited out; ReceiveHandler()
+    // drops one that stalls for IDENTIFIER_STALE_TIMEOUT_MS.
     uint8_t statesSeen = 0;
-    while ((unsigned long)(millis() - handshakeWaitStartMs) < 250UL) {
-      uint8_t state = cartInterface.ReceiveHandler();
+    uint8_t state;
+    do {
+      state = cartInterface.ReceiveHandler();
       statesSeen |= (uint8_t)(1 << state);
       if (state == IN_TRANSMISSION) break;
-    }
+    } while ((unsigned long)(millis() - handshakeWaitStartMs) < 250UL || state != IDLE);
     LOGIV(SYS, "hs seen=%x after %u ms", statesSeen, (uint16_t)(millis() - handshakeWaitStartMs));
   }
 
