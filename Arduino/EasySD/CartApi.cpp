@@ -47,7 +47,6 @@ static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
 // During command handling the stream buffer is idle. Leave args[0..129]
 // intact, even when walking a path. CRT validation uses bytes 194..273.
-// A Koala launch can reuse the SFN space once both files have been opened.
 static char* const pathScratch = (char*)sharedBuf.ni + 130;
 static char* const s_sfnBuf = (char*)sharedBuf.ni + 274;
 
@@ -956,12 +955,6 @@ static bool TransmitFileBytes(File& file, uint16_t remaining, uint8_t* buf, uint
   return true;
 }
 
-static void TransmitMemoryBytes(const uint8_t* data, uint16_t byteCount) {
-  for (uint16_t i = 0; i < byteCount; i++) {
-    cartInterface.TransmitByteFast(data[i]);
-  }
-}
-
 static void TransmitZeroBytes(uint32_t byteCount) {
   while (byteCount-- > 0) {
     cartInterface.TransmitByteFast(0x00);
@@ -973,17 +966,18 @@ static void TransmitZeroBytes(uint32_t byteCount) {
 // ============================================================================
 
 // workingFile holds a Koala PRG (IsKoalaPrg). Mirrors LoadAndLaunchOpenedFile:
-// one transfer of its 10001 picture bytes to $2000 and KOAPLUGIN.PRG to $C000.
+// one transfer of its 10001 picture bytes to $2000 and KOAPLUGIN.PRG to $C000,
+// both read from the card during the burst. Afterwards the firmware listens
+// for the plugin: a key on the picture asks for the menu with
+// COMMAND_EXIT_TO_MENU.
 void CartApi::HandleKoalaInvokeFromOpenFile() {
   const uint16_t KOA_LOAD_ADDR = 0x2000;
   const uint16_t KOA_PAYLOAD_SIZE = 10001;
   const uint16_t KOA_PLUGIN_ADDR = 0xC000;
   const uint32_t KOA_GAP_SIZE = (uint32_t)KOA_PLUGIN_ADDR - KOA_LOAD_ADDR - KOA_PAYLOAD_SIZE;
-  const uint16_t KOA_PLUGIN_BUFFER_OFFSET = 194;
-  const uint16_t KOA_PLUGIN_PAYLOAD_MAX = NON_INTERRUPTED_BUFFER_SIZE - KOA_PLUGIN_BUFFER_OFFSET;
+  const uint16_t KOA_PLUGIN_MAX = 0x1000;   // $C000-$CFFF, below the I/O area
   const size_t BUF_SIZE = 16;
   uint8_t buf[BUF_SIZE];
-  uint8_t* pluginPayload = sharedBuf.ni + KOA_PLUGIN_BUFFER_OFFSET;
   File pluginFile;
 
   if (!workingFile.seekSet(2)) {   // past the load address
@@ -1002,7 +996,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile() {
   }
 
   uint32_t pluginSize = pluginFile.size();
-  if (pluginSize <= 2 || pluginSize - 2 > KOA_PLUGIN_PAYLOAD_MAX) {
+  if (pluginSize <= 2 || pluginSize - 2 > KOA_PLUGIN_MAX) {
     LOGE(SYS, "KOA plugin size");
     pluginFile.close();
     workingFile.close();
@@ -1020,16 +1014,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile() {
     return;
   }
 
-  uint16_t pluginPayloadSize = (uint16_t)(pluginSize - 2);
-  int pluginRead = pluginFile.read(pluginPayload, pluginPayloadSize);
-  pluginFile.close();
-  if (pluginRead != (int)pluginPayloadSize) {
-    LOGE(SYS, "KOA plugin read");
-    workingFile.close();
-    HandleResponse(PLUGIN_DAMAGED, 0);
-    return;
-  }
-
+  const uint16_t pluginPayloadSize = (uint16_t)(pluginSize - 2);
   const uint16_t transferLength = KOA_PLUGIN_ADDR - KOA_LOAD_ADDR + pluginPayloadSize;
 
   LOGI(SYS, "KOA transfer");
@@ -1046,21 +1031,29 @@ void CartApi::HandleKoalaInvokeFromOpenFile() {
   SendHeader(KOA_PLUGIN_ADDR, KOA_LOAD_ADDR, transferLength, TYPE_STANDARD_PRG);
   SendLoaderStub();
 
-  if (!TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE)) {
+  bool sent = TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE);
+  if (sent) {
+    TransmitZeroBytes(KOA_GAP_SIZE);
+    sent = TransmitFileBytes(pluginFile, pluginPayloadSize, buf, BUF_SIZE);
+  }
+  if (!sent) {
+    pluginFile.close();
     AbortLaunch();
     return;
   }
-  TransmitZeroBytes(KOA_GAP_SIZE);
-  TransmitMemoryBytes(pluginPayload, pluginPayloadSize);
   TransmitZeroBytes((uint8_t)-transferLength);  // the rest of the last page
   interrupts();
 
   delayMicroseconds(30);
+  pluginFile.close();
   workingFile.close();
   cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_LAUNCH_DONE);
 
   LOGI(SYS, "KOA launched");
+  // KOAPLUGIN.PRG opens a session only when a key is pressed, long after
+  // this line has gone out.
+  cartInterface.StartListening();
 }
 
 void CartApi::HandleInvokeWithName() {
