@@ -5,8 +5,11 @@ cvd_convert.py — Convert MP4/AVI to C64 CVD format for EasySD CvdPlayer.
 Usage:
     python Tools/cvd_convert.py input.mp4 VIDEO.CVD
     python Tools/cvd_convert.py input.mp4 VIDEO.CVD --dither
-    python Tools/cvd_convert.py input.mp4 VIDEO.CVD --threshold 100
+    python Tools/cvd_convert.py input.mp4 VIDEO.CVD --levels 2 --threshold 100
     python Tools/cvd_convert.py --info input.mp4
+
+Pixels are four greys by default: black, dark grey, light grey and white, one
+per multicolour bit pair. --levels 2 gives the old black-and-white output.
 
 CVD format: flat binary, 4000 bytes/logical video frame
 (10 stream blocks x 400 bytes/block).
@@ -39,6 +42,18 @@ QUADRANT_OFFSETS = [0x000, 0x050, 0x0A0, 0x0F0]
 SCREEN_OFFSET    = 0x140
 COLOR_OFFSET     = 0x168
 
+# Every block sets the same colours for its cells, so each multicolour bit
+# pair is one grey, from dark to light:
+#   00 = $D021 background, black (the player sets it)
+#   01 = screen RAM high nibble, $B dark grey
+#   10 = screen RAM low nibble,  $F light grey
+#   11 = colour RAM low nibble,  $1 white
+SCREEN_BYTE = 0xBF
+COLOR_BYTE  = 0x01
+# Those colours' sRGB grey values in the Colodore palette, used to pick the
+# nearest one for each pixel.
+GREY_LEVELS = (0, 74, 178, 255)
+
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
 def parse_args():
@@ -52,8 +67,12 @@ def parse_args():
                          "Omit when using --info.")
     ap.add_argument("--dither", action="store_true",
                     help="Apply Floyd-Steinberg dithering (better gradients)")
+    ap.add_argument("--levels", type=int, choices=(2, 4), default=4,
+                    help="Greys per pixel: 4 = black, dark grey, light grey, "
+                         "white (default); 2 = black and white")
     ap.add_argument("--threshold", type=int, default=128, metavar="N",
-                    help="B&W threshold 0-255 (default: 128; pixel >= N → white)")
+                    help="With --levels 2: B&W threshold 0-255 "
+                         "(default: 128; pixel >= N → white)")
     ap.add_argument("--info", action="store_true",
                     help="Show video info only, do not convert")
     return ap.parse_args()
@@ -118,23 +137,36 @@ def extract_frames(path):
         print(f"ffmpeg error:\n{stderr_data.decode(errors='replace').strip()}",
               file=sys.stderr)
 
-# ── Dithering ─────────────────────────────────────────────────────────────────
+# ── Quantisation ──────────────────────────────────────────────────────────────
 
-def floyd_steinberg(pixels, threshold):
-    """
-    Apply Floyd-Steinberg dithering in-place.
+def make_quantiser(levels, threshold):
+    """Return q(value) -> bit pair 0..3 for a grey value 0-255."""
+    if levels == 2:
+        return lambda v: 3 if v >= threshold else 0
+    # Nearest of GREY_LEVELS: compare against the midpoints between them.
+    mids = [(a + b) / 2 for a, b in zip(GREY_LEVELS, GREY_LEVELS[1:])]
+    return lambda v: (v >= mids[0]) + (v >= mids[1]) + (v >= mids[2])
 
-    pixels: mutable list of floats (length FRAME_WIDTH * FRAME_HEIGHT, 0.0-255.0).
-    After the call, each entry is exactly 0.0 (black) or 255.0 (white).
+
+def quantise(raw_frame, quantiser, dither):
     """
+    Map one 160x80 grey frame to multicolour bit pairs (list of 0..3).
+
+    With dither, Floyd-Steinberg spreads each pixel's error from its chosen
+    grey (GREY_LEVELS) over the pixels right of and below it.
+    """
+    if not dither:
+        return [quantiser(v) for v in raw_frame]
     w, h = FRAME_WIDTH, FRAME_HEIGHT
+    pixels = [float(v) for v in raw_frame]
+    fields = [0] * (w * h)
     for y in range(h):
         for x in range(w):
-            idx     = y * w + x
-            old     = pixels[idx]
-            new_val = 255.0 if old >= threshold else 0.0
-            pixels[idx] = new_val
-            err = old - new_val
+            idx = y * w + x
+            old = pixels[idx]
+            field = quantiser(old)
+            fields[idx] = field
+            err = old - GREY_LEVELS[field]
             if x + 1 < w:
                 pixels[idx + 1]             += err * 7.0 / 16
             if y + 1 < h:
@@ -143,38 +175,29 @@ def floyd_steinberg(pixels, threshold):
                 pixels[(y+1)*w + x]         += err * 5.0 / 16
                 if x + 1 < w:
                     pixels[(y+1)*w + x + 1] += err * 1.0 / 16
+    return fields
 
 # ── CVD encoding ─────────────────────────────────────────────────────────────
 
-def encode_block(pixels, y_pair, threshold):
+def encode_block(fields, y_pair):
     """
     Encode one 400-byte CVD stream block for row group y_pair (0..9).
 
-    pixels: indexed sequence of grayscale values (int 0-255 or float).
+    fields: 160x80 multicolour bit pairs (0..3), row by row.
     y_pair: block index within the logical video frame (0 = top, 9 = bottom).
 
     Block covers y_vid rows [y_pair*8 .. y_pair*8+7], which map to two
     C64 character rows. Each logical video row becomes two duplicated
     physical scan lines on the C64 bitmap.
 
-    Multicolor pixel encoding:
-        white (>= threshold) → 2-bit '01' (screen RAM upper nibble = 1/white)
-        black (<  threshold) → 2-bit '00' (background $D021)
-
-    Screen RAM ($140-$167): all 0x11 (high and low nibble are color 1).
-    D800 color ($168-$18F): all 0x01. The current monochrome encoder does not
-    emit '10' or '11' bitmap fields, but those per-cell color slots are present
-    in the stream block for a future color encoder.
+    Screen RAM ($140-$167) and D800 colour ($168-$18F) hold SCREEN_BYTE and
+    COLOR_BYTE for every cell, which makes the four bit pairs four greys.
     """
     block = bytearray(BYTES_PER_BLOCK)
 
-    # Screen RAM: color 1 (white) in both nibbles for every cell.
     for x in range(40):
-        block[SCREEN_OFFSET + x] = 0x11
-
-    # D800 color: color 1 (white) for every cell; unused by current 00/01 pixels.
-    for x in range(40):
-        block[COLOR_OFFSET + x] = 0x01
+        block[SCREEN_OFFSET + x] = SCREEN_BYTE
+        block[COLOR_OFFSET + x] = COLOR_BYTE
 
     # Bitmap quadrants
     for local_y in range(8):
@@ -197,18 +220,15 @@ def encode_block(pixels, y_pair, threshold):
 
             # bit_shift: 6 for pixel 0 (leftmost), 4, 2, 0 for pixels 1-3
             bit_shift = 6 - (pixel_in_char << 1)
-
-            # '01' pattern → set only the lower bit of this 2-bit field
-            if pixels[y_vid * FRAME_WIDTH + x_vid] >= threshold:
-                block[byte_off] |= (1 << bit_shift)
+            block[byte_off] |= fields[y_vid * FRAME_WIDTH + x_vid] << bit_shift
 
     return bytes(block)
 
 
-def encode_frame(pixels, threshold):
+def encode_frame(fields):
     """Encode one full video frame → 4000 bytes (10 CVD blocks)."""
     return b"".join(
-        encode_block(pixels, y_pair, threshold)
+        encode_block(fields, y_pair)
         for y_pair in range(BLOCKS_PER_FRAME)
     )
 
@@ -235,33 +255,31 @@ def _progress(frame_count, total_frames, elapsed):
 
 # ── Main pipeline ─────────────────────────────────────────────────────────────
 
-def convert(input_path, output_path, dither, threshold):
+def convert(input_path, output_path, dither, levels, threshold):
     duration, fps_str = probe_video(input_path)
     total_frames = int(duration * FPS) if duration > 0 else 0
 
     print(f"Input:     {input_path}")
     print(f"Source:    {fps_str} fps,  {duration:.1f}s")
     print(f"Output:    {output_path}")
+    quant = "Floyd-Steinberg dither" if dither else (
+        f"threshold={threshold}" if levels == 2 else "nearest grey")
     print(f"CVD:      {FPS} fps, {FRAME_WIDTH}x{FRAME_HEIGHT}, "
-          f"{'Floyd-Steinberg dither' if dither else f'threshold={threshold}'}")
+          f"{levels} greys, {quant}")
     if total_frames > 0:
         print(f"Estimated: {total_frames} frames, "
               f"{total_frames * BYTES_PER_FRAME / 1024:.0f} KB")
     print()
 
+    quantiser = make_quantiser(levels, threshold)
     frame_count = 0
     start = time.monotonic()
 
     try:
         with open(output_path, "wb") as out_f:
             for raw_frame in extract_frames(input_path):
-                if dither:
-                    pixels = [float(b) for b in raw_frame]
-                    floyd_steinberg(pixels, threshold)
-                else:
-                    pixels = raw_frame  # bytes: indexing returns int 0-255
-
-                out_f.write(encode_frame(pixels, threshold))
+                fields = quantise(raw_frame, quantiser, dither)
+                out_f.write(encode_frame(fields))
                 frame_count += 1
 
                 elapsed = time.monotonic() - start
@@ -295,7 +313,7 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    convert(args.input, args.output, args.dither, args.threshold)
+    convert(args.input, args.output, args.dither, args.levels, args.threshold)
 
 
 if __name__ == "__main__":
