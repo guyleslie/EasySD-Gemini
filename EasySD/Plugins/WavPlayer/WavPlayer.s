@@ -2,8 +2,11 @@
 ; Plays 8-bit unsigned PCM mono WAV files via CIA1 Timer A IRQ.
 ;
 ; Playback modes:
-;   0 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
-;   1 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
+;   0 = SID 8-bit       — sample -> Mahoney's table for the detected SID
+;                         (6581 or 8580) -> $D418 (MahoneyTables.s)
+;   1 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
+;   2 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
+; Both SID modes run the same IRQ handler: it writes D418_TABLE[sample].
 ;
 ; Streaming: Arduino IO2 double-buffer (64+64 bytes), /IO2 trigger at
 ; MODULATION_ADDRESS ($DF00), data read from ROML at CARTRIDGE_BANK_VALUE ($80AB).
@@ -18,13 +21,14 @@
 .enc "screen"    ; all .text literals use C64 screen codes
 
 ; ---- Plugin-local zero page ----
-PLAYTYPE        = $A3           ; 0=SID 4-bit, 1=DigiMax 8-bit
+PLAYTYPE        = $A3           ; 0=SID 8-bit, 1=SID 4-bit, 2=DigiMax
 ; $8B-$8E are free for plugins (CartZpMap.inc).
 LEFT            = $8B           ; 3 bytes: samples left, see COUNT_SAMPLES
 
 ; ---- Constants ----
-PLAYTYPE_ONLYSID  = 0
-PLAYTYPE_DIGIMAX  = 1
+PLAYTYPE_SID8     = 0
+PLAYTYPE_SID4     = 1
+PLAYTYPE_DIGIMAX  = 2
 WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
 ; ---- Macro includes (must come before first use) ----
@@ -68,7 +72,7 @@ OPENED:
         BCS LEAVE_TO_MENU
         JSR COUNT_SAMPLES
         BCS LEAVE_TO_MENU       ; no samples after the header
-        JSR PREPARESHIFTBIT     ; over the info page, which is no longer needed
+        JSR DETECT_SID          ; display still off, IRQs off: no stolen cycles
 
 OPENINGCONT:
         JSR PROT_EnableDisplay
@@ -236,10 +240,11 @@ counted
         .endm
 
 ; ============================================================
-; PlayRoutine — CIA1 Timer A ISR, SID 4-bit digi mode
+; PlayRoutine — CIA1 Timer A ISR, both SID modes
 ;
-; Each call reads one byte from the Arduino IO2 stream and
-; outputs its upper nibble (0-15) to SID master volume $D418.
+; Each call reads one byte from the Arduino IO2 stream and writes
+; D418_TABLE[byte] to $D418: Mahoney's value for the detected SID in
+; 8-bit mode, the upper nibble (0-15, the master volume) in 4-bit mode.
 ;
 ; PAL timing: CIA1 reload=89 -> period=90 cycles -> 10947 Hz ~= 11kHz
 ; Registers saved: A, Y  (X not used)
@@ -261,8 +266,8 @@ PlayRoutine:
         LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ
         NOP
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus at $80AB
-        TAY                             ; byte -> Y as SHIFT4BIT index
-        LDA SHIFT4BIT, Y               ; SHIFT4BIT[n] = n >> 4  -> range 0..15
+        TAY                             ; byte -> Y as the table index
+        LDA D418_TABLE, Y               ; page-aligned: always 4 cycles
         STA $D418                       ; SID master volume DAC
         #COUNTSAMPLE
 
@@ -310,11 +315,17 @@ SETUPMUSICTRANSFER:
         #SETBANK PP_CONFIG_RAM_ON_ROM
 
         LDA PLAYTYPE
-        BNE SetupDigimax
-        ; Fall through: SID 4-bit mode
+        CMP #PLAYTYPE_DIGIMAX
+        BEQ SetupDigimax
+        CMP #PLAYTYPE_SID4
+        BEQ SetupSid4
+        JSR SID8_Init           ; Mahoney's voice setup and table
+        JMP SetupSidIrq
 
-SetupSidOnly:
+SetupSid4:
         JSR DIGI_Init           ; prime SID voices for 4-bit digi output
+        JSR PREPARESHIFTBIT
+SetupSidIrq:
         ; $01=$35: the KERNAL ROM is off, so the CPU takes its IRQ vector from
         ; the RAM at $FFFE and never reaches the KERNAL's $0314 dispatch. The
         ; handlers save their own registers and end in RTI for this reason.
@@ -417,8 +428,7 @@ DISABLEINTERRUPTS:
         STA $D01A               ; disable VIC raster interrupt enable
         RTS
 
-; PREPARESHIFTBIT — build 256-byte table: SHIFT4BIT[n] = n >> 4
-; Used by PlayRoutine to extract the upper nibble of each sample byte.
+; PREPARESHIFTBIT — D418_TABLE[n] = n >> 4, the 4-bit mode's volume.
 PREPARESHIFTBIT:
         LDX #0
 PRSB_LOOP:
@@ -427,9 +437,100 @@ PRSB_LOOP:
         LSR
         LSR
         LSR
-        STA SHIFT4BIT, X
+        STA D418_TABLE, X
         INX
         BNE PRSB_LOOP
+        RTS
+
+; ============================================================
+; SID8_Init — Pex 'Mahoney' Tufvesson's 8-bit setup (Musik Run/Stop
+; technical details, 2014): every voice held at its pulse level by the
+; test bit, with a full envelope; the filter wide open, voices 1 and 2
+; through it. Its gain is close to -1 but not quite, so the filter mode
+; bits, voice 3 off and the volume in one $D418 byte select from about 250
+; levels instead of 16. D418_TABLE gets the detected chip's table.
+; ============================================================
+SID8_Init:
+        LDA #0
+        LDX #$18
+S8_CLEAR:
+        STA $D400, X            ; a known state, as Mahoney's measurement
+        DEX
+        BPL S8_CLEAR
+        LDA #$0F                ; attack 0, decay 15
+        STA $D405
+        STA $D405 + 7
+        STA $D405 + 14
+        LDA #$FF                ; sustain 15, release 15
+        STA $D406
+        STA $D406 + 7
+        STA $D406 + 14
+        LDA #$49                ; pulse, test bit, gate
+        STA $D404
+        STA $D404 + 7
+        STA $D404 + 14
+        LDA #$FF                ; filter cutoff at its top
+        STA $D415
+        STA $D416
+        LDA #$03                ; voices 1 and 2 through the filter
+        STA $D417
+        LDX #0
+        LDA SID8580
+        BNE S8_COPY8580
+S8_COPY6581:
+        LDA TABLE_6581, X
+        STA D418_TABLE, X
+        INX
+        BNE S8_COPY6581
+        RTS
+S8_COPY8580:
+        LDA TABLE_8580, X
+        STA D418_TABLE, X
+        INX
+        BNE S8_COPY8580
+        RTS
+
+; ============================================================
+; DETECT_SID — 6581 or 8580, from the moment oscillator 3 starts. The test
+; bit holds the oscillator at zero; released with the sawtooth selected, it
+; counts up by the frequency every cycle. Read 4 cycles after the write,
+; OSC3 ($D41B) shows $01 on a 6581 and still $00 on an 8580, whose OSC3
+; output lags one cycle (reSID wave.h; the 1541 Ultimate's SID player and
+; SIDDetector-II use the same test). A badline or an IRQ between the write
+; and the read would spoil it: call with the display off and IRQs off.
+; Any other value: try again; after three tries assume a 6581. FPGA SIDs
+; may answer like a 6581 whatever they emulate.
+; Out: SID8580 = 0 (6581) or 1 (8580); the model in the mode selector.
+; ============================================================
+DETECT_SID:
+        LDY #3
+DS_AGAIN:
+        LDA #$48                ; pulse + test bit: oscillator 3 held at 0
+        STA $D412
+        STA $D40F               ; frequency $48xx
+        LSR                     ; $24: sawtooth (ring has no effect), test off
+        STA $D412               ; oscillator 3 starts counting
+        LDX $D41B               ; read 4 cycles after the write
+        LDA #0
+        STA $D412
+        STA $D40F
+        CPX #2
+        BCC DS_FOUND            ; $00 or $01
+        DEY
+        BNE DS_AGAIN
+        LDX #1                  ; no answer: a 6581
+DS_FOUND:
+        TXA
+        EOR #1                  ; $01 -> 0 (6581), $00 -> 1 (8580)
+        STA SID8580
+        BEQ DS_DONE
+        LDX #3
+DS_NAME:
+        LDA STR_8580, X         ; "8580" into the mode selector line
+        STA STR_SID8 + SID8_MODEL, X
+        DEX
+        BPL DS_NAME
+DS_DONE:
         RTS
 
 ; ============================================================
@@ -495,23 +596,32 @@ SAVED_D022: .byte 0
 SAVED_D023: .byte 0
 
 ; ============================================================
-; ShowModeSelector — 2-item playback mode selection menu
-; Returns selected PLAYTYPE in A (0=SID, 1=DigiMax)
-; Key handling: DOWN ($11) / UP ($91) toggle, RETURN ($0D) confirms,
-; RUN/STOP ($03) goes back to the menu.
+; ShowModeSelector — 3-item playback mode selection menu
+; Returns the selected PLAYTYPE in A (the item's number).
+; Key handling: DOWN ($11) / UP ($91) move, wrapping, RETURN ($0D)
+; confirms, RUN/STOP ($03) goes back to the menu.
 ; Uses polled SCNKEY+GETIN - CIA IRQs are disabled during menu.
 ; ============================================================
-MENU_CURSOR:    .byte 0         ; current selection: 0=SID, 1=DigiMax
-
-MENU_ROW_SID    = $0400 + 3*40 + 4
-MENU_ROW_DIGI   = $0400 + 5*40 + 4
+MENU_ITEMS      = 3
+MENU_CURSOR:    .byte 0         ; the item under the cursor, a PLAYTYPE
+MS_INVERT:      .byte 0         ; $80 while printing the selected item
 
 STR_TITLE:      .text "WAV PLAYER - SELECT MODE"
                 .byte 0
-STR_SID:        .text "SID 4-BIT"
+STR_SID8:       .text "SID 8-BIT (6581)"
+                .byte 0
+SID8_MODEL      = 11            ; the model's offset in STR_SID8
+STR_8580:       .text "8580"
+STR_SID4:       .text "SID 4-BIT"
                 .byte 0
 STR_DIGIMAX:    .text "DIGIMAX"
                 .byte 0
+
+; One entry per PLAYTYPE: the text, and where it goes on the screen.
+MS_TEXT_LO:     .byte <STR_SID8, <STR_SID4, <STR_DIGIMAX
+MS_TEXT_HI:     .byte >STR_SID8, >STR_SID4, >STR_DIGIMAX
+MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4)
+MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4)
 
 ShowModeSelector:
         LDA #$00
@@ -520,8 +630,10 @@ ShowModeSelector:
         LDA #$93
         JSR CHROUT
 
-        LDA #0
+        LDA #PLAYTYPE_SID8
         STA MENU_CURSOR
+        LDA #0
+        STA MS_INVERT
 
         LDA #<STR_TITLE
         STA $FB
@@ -540,9 +652,9 @@ MSSEL_LOOP:
         BEQ MSSEL_LOOP
 
         CMP #$11                ; cursor DOWN
-        BEQ MSSEL_TOGGLE
+        BEQ MSSEL_DOWN
         CMP #$91                ; cursor UP
-        BEQ MSSEL_TOGGLE
+        BEQ MSSEL_UP
         CMP #$0D                ; RETURN - confirm
         BEQ MSSEL_SELECT
         CMP #$03                ; RUN/STOP - back to the menu
@@ -552,10 +664,20 @@ MSSEL_LOOP:
 MSSEL_LEAVE:
         JMP LEAVE_TO_MENU
 
-MSSEL_TOGGLE:
-        LDA MENU_CURSOR
-        EOR #$01                ; toggle 0 <-> 1
-        STA MENU_CURSOR
+MSSEL_DOWN:
+        LDX MENU_CURSOR
+        INX
+        CPX #MENU_ITEMS
+        BCC MSSEL_MOVED
+        LDX #0
+        BEQ MSSEL_MOVED
+MSSEL_UP:
+        LDX MENU_CURSOR
+        DEX
+        BPL MSSEL_MOVED
+        LDX #MENU_ITEMS - 1
+MSSEL_MOVED:
+        STX MENU_CURSOR
         JMP MSSEL_LOOP
 
 MSSEL_SELECT:
@@ -563,60 +685,41 @@ MSSEL_SELECT:
         RTS
 
 MS_Render:
-        LDA #<STR_SID
+        LDX #MENU_ITEMS - 1
+MSR_ITEM:
+        LDA MS_TEXT_LO, X
         STA $FB
-        LDA #>STR_SID
+        LDA MS_TEXT_HI, X
         STA $FC
-        LDA #<MENU_ROW_SID
+        LDA MS_ROW_LO, X
         STA $FD
-        LDA #>MENU_ROW_SID
+        LDA MS_ROW_HI, X
         STA $FE
-        LDA MENU_CURSOR
-        BNE MSR_SID_NORMAL
-        JSR PrintStringInvAt
-        JMP MSR_DIGI
-MSR_SID_NORMAL:
+        LDA #0
+        CPX MENU_CURSOR
+        BNE MSR_PLAIN
+        LDA #$80                ; reverse: the selected item
+MSR_PLAIN:
+        STA MS_INVERT
         JSR PrintStringAt
-
-MSR_DIGI:
-        LDA #<STR_DIGIMAX
-        STA $FB
-        LDA #>STR_DIGIMAX
-        STA $FC
-        LDA #<MENU_ROW_DIGI
-        STA $FD
-        LDA #>MENU_ROW_DIGI
-        STA $FE
-        LDA MENU_CURSOR
-        CMP #1
-        BNE MSR_DIGI_NORMAL
-        JSR PrintStringInvAt
-        RTS
-MSR_DIGI_NORMAL:
-        JSR PrintStringAt
+        DEX
+        BPL MSR_ITEM
+        LDA #0
+        STA MS_INVERT
         RTS
 
+; Print the zero-terminated screen-code text at ($FB) to ($FD), each
+; character ORed with MS_INVERT. Uses A and Y.
 PrintStringAt:
         LDY #0
 PSA_LOOP:
         LDA ($FB), Y
         BEQ PSA_DONE
+        ORA MS_INVERT
         STA ($FD), Y
         INY
         JMP PSA_LOOP
 PSA_DONE:
-        RTS
-
-PrintStringInvAt:
-        LDY #0
-PSI_LOOP:
-        LDA ($FB), Y
-        BEQ PSI_DONE
-        ORA #$80
-        STA ($FD), Y
-        INY
-        JMP PSI_LOOP
-PSI_DONE:
         RTS
 
 ; ============================================================
@@ -645,9 +748,13 @@ OPENINGFILEFAILED:  .text "OPENING WAV FILE FAILED"
 MEDIAPATH_BUF:  .fill 256, 0
 EXITKEY_WORK:   .fill 3, 0
 
+SID8580:        .byte 0         ; DETECT_SID: 0 = 6581, 1 = 8580
+
+.include "MahoneyTables.s"
+
 .align $100
-SHIFT4BIT:  .fill 256, 0
-INFOBUF = SHIFT4BIT             ; PROT_GetInfoForFile takes a whole page; size at +28
+D418_TABLE: .fill 256, 0        ; the SID modes' sample -> $D418 table
+INFOBUF = D418_TABLE            ; PROT_GetInfoForFile takes a whole page; size at +28
 
 .include "../../Loader/CartLibStream.s"
 
