@@ -138,7 +138,7 @@ function wav(samples) {
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
 const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD', 'cvd-slow': 'VIDEO.CVD' };
 const WAV_SAMPLES = 3000, CVD_PICTURES = 7, CVD_FPS = 15;
-// return-dir: a Koala picture with its $6000 load address, and the directory
+// return-dir: a Koala picture saved as a PRG ($6000, 10003 bytes), and the directory
 // two long names deep that every launch there must come back to.
 const PICTURE = Buffer.concat([Buffer.from([0, 0x60]), noise(10001, 5)]);
 const RETURN_DIR = '/Media Files/Second Level';
@@ -207,7 +207,8 @@ function simulate(scenario, power, expectLoader = false) {
   // only an empty CVD plugin.
   const damaged = 'FILE IS DAMAGED OR NOT SUPPORTED';
   const refused = [
-    [{ name: 'BADPIC.KOA', bytes: Buffer.alloc(500, 1) }, damaged],
+    // .KOA is no longer a type: a Koala picture is a PRG (PICTURE.PRG below).
+    [{ name: 'BADPIC.KOA', bytes: PICTURE }, 'FILE TYPE NOT SUPPORTED'],
     [{ name: 'BADROM.CRT', bytes: cartridge(4096, 0xe000) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'CLIP.CVD', bytes: Buffer.alloc(800) }, 'PLUGIN DAMAGED: CVDPLUGIN.PRG'],
@@ -217,7 +218,7 @@ function simulate(scenario, power, expectLoader = false) {
     [{ name: 'HEADONLY.PRG', bytes: prg(0x801) }, damaged],
     [{ name: 'LOWLOAD.PRG', bytes: prg(0x2a7, Buffer.alloc(93, 0xea)) }, damaged],
     [{ name: 'OVERTOP.PRG', bytes: prg(0xc000, Buffer.alloc(0x4100, 0xea)) }, damaged],
-    [{ name: 'PICTURE.KOA', bytes: Buffer.alloc(10003, 1) }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
+    [{ name: 'PICTURE.PRG', bytes: PICTURE }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
     [{ name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
   ];
   if (launchErrors) {
@@ -246,7 +247,7 @@ function simulate(scenario, power, expectLoader = false) {
     ];
   }
   const inner = [
-    { name: 'PICTURE.KOA', bytes: PICTURE },
+    { name: 'PICTURE.PRG', bytes: PICTURE },
     { name: 'SOUND.WAV', bytes: wav(sound) },
     { name: 'TEST01.PRG', bytes: probe(1) },
     { name: 'VIDEO.CVD', bytes: video },
@@ -328,7 +329,8 @@ function simulate(scenario, power, expectLoader = false) {
       const offset = sym.DIRLOAD + 2 + i * 32;
       const file = files[index * 21 + i];
       assert.equal(ram.toString('latin1', offset, offset + 31).split('\0')[0], file.name.slice(0, 31));
-      assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + (file.files ? 'DIR' : file.name.slice(-3))]);
+      // An extension without an ENTRY_TYPE_ (.KOA) is a plain file.
+      assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + (file.files ? 'DIR' : file.name.slice(-3))] ?? sym.ENTRY_TYPE_FILE);
     }
   }
   // The embedded error screen, byte-exact apart from the three patched bytes.
@@ -945,13 +947,13 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(ram[0xc100], 1);
       selBack('SEL after TEST01.PRG');
       const ks = symbols('koaplugin.txt');
-      launch('PICTURE.KOA', () => at(ks.MAIN + 6));
+      launch('PICTURE.PRG', () => at(ks.MAIN + 6));
       assert.ok(ram.subarray(0x2000, 0x3f40).equals(PICTURE.subarray(2, 8002)), 'Koala bitmap mismatch');
       assert.ok(ram.subarray(0x400, 0x7e8).equals(PICTURE.subarray(8002, 9002)), 'Koala screen mismatch');
       assert.ok(board.c64.io.subarray(0x800, 0xbe8).equals(PICTURE.subarray(9002, 10002).map(b => b & 15)),
         'Koala colour RAM mismatch');
       assert.equal(board.c64.io[0x21] & 15, PICTURE[10002] & 15, 'Koala background');
-      selBack('SEL after PICTURE.KOA');
+      selBack('SEL after PICTURE.PRG');
       // The plugins get the media path from the menu and open it themselves.
       const ws = symbols('wavplugin.txt');
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
