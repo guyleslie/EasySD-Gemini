@@ -16,15 +16,15 @@ Output: 44-byte RIFF/WAVE header + raw 8-bit unsigned PCM.
 
 PAL timing note:
     CIA1 Timer A reload=89 → period=90 cycles → 985248/90 = 10947 Hz ≈ 11kHz.
-    Target sample rate for conversion: 11025 Hz (standard CD-quality base).
-    The 0.7% rate mismatch is inaudible in practice.
+    The converter resamples to exactly that rate. WavPlayer ignores the header's
+    rate; an 11025 Hz file would play 0.7% slow, 12 cents flat.
 
 Modes:
-    (default) → 11025 Hz mono, 8-bit unsigned PCM.
+    (default) → 10947 Hz mono, 8-bit unsigned PCM.
                 Works with both DigiMax (full 8-bit) and SID (4-bit effective,
                 since the lower nibble is ignored by WavPlayer's SHIFT4BIT table).
 
-    --mode sid → 11025 Hz mono, 4-bit value stored in upper nibble of each byte.
+    --mode sid → 10947 Hz mono, 4-bit value stored in upper nibble of each byte.
                  Processing: HP filter (80 Hz, removes DC offset / start-stop pops),
                  loudness normalisation, TPDF dithering, 50ms fade-in/out.
                  WavPlayer reads: LDA SHIFT4BIT,Y  (SHIFT4BIT[n] = n >> 4)
@@ -41,7 +41,11 @@ import os
 from array import array as _array
 
 
-def build_wav_header(num_samples: int, sample_rate: int = 11025, channels: int = 1) -> bytes:
+# WavPlayer's sample clock: PAL CIA1 Timer A, reload 89, a sample every 90 cycles.
+PAL_SAMPLE_RATE = round(985248 / 90)  # 10947 Hz
+
+
+def build_wav_header(num_samples: int, sample_rate: int = PAL_SAMPLE_RATE, channels: int = 1) -> bytes:
     """Return a standard 44-byte RIFF PCM WAV header for 8-bit unsigned PCM audio."""
     data_size = num_samples          # 1 byte per sample (8-bit)
     file_size = 36 + data_size       # RIFF chunk size = 36 + data_size
@@ -100,7 +104,7 @@ def convert_with_ffmpeg(input_path: str, sample_rate: int, channels: int = 1) ->
     return _run_ffmpeg(cmd)
 
 
-def convert_sid_optimized(input_path: str, sample_rate: int = 11025) -> bytes:
+def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE) -> bytes:
     """Decode and process audio for SID 4-bit playback (PLAYTYPE_ONLYSID).
 
     WavPlayer reads the byte from IO2 and does:
@@ -110,7 +114,7 @@ def convert_sid_optimized(input_path: str, sample_rate: int = 11025) -> bytes:
     So the 4-bit sample must live in the upper nibble: byte = (value << 4).
 
     Processing pipeline:
-      1. ffmpeg: resample to 11025 Hz mono, HP filter at 80 Hz (removes DC
+      1. ffmpeg: resample to 10947 Hz mono, HP filter at 80 Hz (removes DC
          offset — prevents audible pop on play/stop), dynaudnorm for full
          4-bit dynamic range.
       2. TPDF dithering in Python before 4-bit quantisation, reducing perceived
@@ -147,15 +151,15 @@ def convert_sid_optimized(input_path: str, sample_rate: int = 11025) -> bytes:
     scale = 0.95 / peak
 
     # TPDF dither + quantise to 4 bits + store in upper nibble.
-    # TPDF = two independent uniform randoms summed → triangular distribution,
-    # amplitude ±0.5 LSB at 4-bit resolution (1/15 ≈ 0.0667).
+    # TPDF = the difference of two independent uniform randoms → triangular
+    # distribution, ±1 LSB. It is added on the 0..15 scale, where 1 LSB = 1.0.
     fade_len = min(int(sample_rate * 0.05), n // 4)   # 50 ms in samples
     output = bytearray(n)
     rand = random.random
 
     for i, s in enumerate(samples):
         f = s * scale                                 # -0.95 … +0.95
-        dither = (rand() - rand()) * (1.0 / 15.0)    # TPDF, ±1 LSB at 4-bit
+        dither = rand() - rand()                      # TPDF, ±1 LSB at 4-bit
         val = int((f + 1.0) * 7.5 + dither + 0.5)   # float → 0 … 15
         val = max(0, min(15, val))
 
@@ -182,9 +186,9 @@ def main() -> None:
     parser.add_argument(
         '--mode', choices=['sid'], default=None,
         help=(
-            'sid = 11025 Hz mono, 4-bit value in upper nibble '
+            'sid = 10947 Hz mono, 4-bit value in upper nibble '
             '(HP filter + TPDF dither + fade-in/out). '
-            'Default (omit --mode): 11025 Hz mono, plain 8-bit unsigned PCM '
+            'Default (omit --mode): 10947 Hz mono, plain 8-bit unsigned PCM '
             'for DigiMax or basic SID use.'
         ),
     )
@@ -194,7 +198,7 @@ def main() -> None:
         print(f"ERROR: Input file not found: {args.input}", file=sys.stderr)
         sys.exit(1)
 
-    sample_rate = 11025   # PAL C64: CIA1 reload=89 → 10947 Hz; 11025 Hz source is close enough
+    sample_rate = PAL_SAMPLE_RATE
 
     if args.mode == 'sid':
         print(
