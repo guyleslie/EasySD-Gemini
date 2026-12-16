@@ -26,7 +26,8 @@ Modes:
 
     --mode sid → 10947 Hz mono, 4-bit value stored in upper nibble of each byte.
                  Processing: HP filter (80 Hz, removes DC offset / start-stop pops),
-                 loudness normalisation, rounding to 16 levels, 50ms fade-in/out.
+                 compression and loudness normalisation, scaling that clips the
+                 loudest 0.5% of samples, rounding to 16 levels, 50ms fade-in/out.
                  --dither adds +-1 LSB TPDF dither: no granular distortion on
                  quiet passages, but a steady hiss at 16 levels.
                  WavPlayer reads: LDA SHIFT4BIT,Y  (SHIFT4BIT[n] = n >> 4)
@@ -45,6 +46,9 @@ from array import array as _array
 
 # WavPlayer's sample clock: PAL CIA1 Timer A, reload 89, a sample every 90 cycles.
 PAL_SAMPLE_RATE = round(985248 / 90)  # 10947 Hz
+
+# SID mode scales this percentile of |sample| to full scale and clips above it.
+SID_FULL_SCALE_PERCENTILE = 0.995
 
 
 def build_wav_header(num_samples: int, sample_rate: int = PAL_SAMPLE_RATE, channels: int = 1) -> bytes:
@@ -118,15 +122,20 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
 
     Processing pipeline:
       1. ffmpeg: resample to 10947 Hz mono, HP filter at 80 Hz (removes DC
-         offset — prevents audible pop on play/stop), dynaudnorm for full
-         4-bit dynamic range.
-      2. Rounding to 16 levels; with dither=True, +-1 LSB TPDF dither first.
+         offset — prevents audible pop on play/stop), a compressor and
+         dynaudnorm to lower the crest factor.
+      2. Scale so that the 99.5th percentile of |sample| reaches full scale
+         and clip the rest. Scaling to the peak left Forever Young at an RMS
+         of 1.4 of the 16 levels, toggling between two or three levels in
+         19% of the song, which a SID plays as constant fizzing. Clipping
+         0.5% of the samples doubles the RMS and gains ~6 dB SINAD.
+      3. Rounding to 16 levels; with dither=True, +-1 LSB TPDF dither first.
          At 4 bits that dither is a steady hiss, louder than the rounding
          error it decorrelates (on a C64 SID it was heard as constant
          sizzling), so it is off by default.
-      3. 50 ms fade-in / fade-out to mid-scale (value=8) to eliminate any
+      4. 50 ms fade-in / fade-out to mid-scale (value=8) to eliminate any
          remaining start/stop transient.
-      4. Store as (4bit_value << 4) — lower nibble always zero.
+      5. Store as (4bit_value << 4) — lower nibble always zero.
 
     Returns raw 8-bit unsigned PCM bytes (no WAV header).
     """
@@ -136,7 +145,9 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
         '-i', input_path,
         '-ar', str(sample_rate),
         '-ac', '1',
-        '-af', 'highpass=f=80,dynaudnorm=p=0.95:s=5',
+        '-af', 'highpass=f=80,'
+               'acompressor=threshold=-24dB:ratio=6:attack=5:release=100:makeup=1,'
+               'dynaudnorm=p=0.95:s=5',
         '-acodec', 'pcm_s16le',
         '-f', 's16le',
         '-',
@@ -149,11 +160,9 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
     samples = _array('h', raw)   # signed 16-bit host-endian
     n = len(samples)
 
-    # Normalise to ±0.95 (5% headroom for dither)
-    peak = max(abs(s) for s in samples) if n else 1
-    if peak == 0:
-        peak = 1
-    scale = 0.95 / peak
+    # Map the 99.5th percentile of |sample| to full scale; the rest clips.
+    ref = sorted(abs(s) for s in samples)[int(n * SID_FULL_SCALE_PERCENTILE)] if n else 1
+    scale = 1.0 / max(ref, 1)
 
     # Optional TPDF dither, then quantise to 4 bits and store in the upper
     # nibble. TPDF = the difference of two independent uniform randoms →
@@ -163,7 +172,7 @@ def convert_sid_optimized(input_path: str, sample_rate: int = PAL_SAMPLE_RATE,
     rand = random.random
 
     for i, s in enumerate(samples):
-        f = s * scale                                 # -0.95 … +0.95
+        f = max(-1.0, min(1.0, s * scale))            # -1 … +1, loudest 0.5% clipped
         noise = rand() - rand() if dither else 0.0   # TPDF, ±1 LSB at 4-bit
         val = int((f + 1.0) * 7.5 + noise + 0.5)    # float → 0 … 15
         val = max(0, min(15, val))
