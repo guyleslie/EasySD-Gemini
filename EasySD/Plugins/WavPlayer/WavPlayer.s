@@ -2,10 +2,12 @@
 ; Plays 8-bit unsigned PCM mono WAV files via CIA1 Timer A IRQ.
 ;
 ; Playback modes:
-;   0 = SID 8-bit       — sample -> Mahoney's table for the detected SID
-;                         (6581 or 8580) -> $D418 (MahoneyTables.s)
-;   1 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
-;   2 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
+;   0 = SID 8-bit 6581  — sample -> Mahoney's 6581 table -> $D418
+;   1 = SID 8-bit 8580  — sample -> Mahoney's 8580 table -> $D418
+;                         (MahoneyTables.s); the selector starts on the
+;                         detected model's line
+;   2 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
+;   3 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
 ; Both SID modes run the same IRQ handler: it writes D418_TABLE[sample].
 ;
 ; Streaming: Arduino IO2 double-buffer (64+64 bytes), /IO2 trigger at
@@ -21,14 +23,15 @@
 .enc "screen"    ; all .text literals use C64 screen codes
 
 ; ---- Plugin-local zero page ----
-PLAYTYPE        = $A3           ; 0=SID 8-bit, 1=SID 4-bit, 2=DigiMax
+PLAYTYPE        = $A3           ; 0/1=SID 8-bit 6581/8580, 2=SID 4-bit, 3=DigiMax
 ; $8B-$8E are free for plugins (CartZpMap.inc).
 LEFT            = $8B           ; 3 bytes: samples left, see COUNT_SAMPLES
 
 ; ---- Constants ----
-PLAYTYPE_SID8     = 0
-PLAYTYPE_SID4     = 1
-PLAYTYPE_DIGIMAX  = 2
+PLAYTYPE_SID8_6581 = 0
+PLAYTYPE_SID8_8580 = 1
+PLAYTYPE_SID4      = 2
+PLAYTYPE_DIGIMAX   = 3
 WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
 ; ---- Macro includes (must come before first use) ----
@@ -448,7 +451,8 @@ PRSB_LOOP:
 ; test bit, with a full envelope; the filter wide open, voices 1 and 2
 ; through it. Its gain is close to -1 but not quite, so the filter mode
 ; bits, voice 3 off and the volume in one $D418 byte select from about 250
-; levels instead of 16. D418_TABLE gets the detected chip's table.
+; levels instead of 16. D418_TABLE gets the table of the model chosen in
+; the mode selector (PLAYTYPE).
 ; ============================================================
 SID8_Init:
         LDA #0
@@ -475,7 +479,7 @@ S8_CLEAR:
         LDA #$03                ; voices 1 and 2 through the filter
         STA $D417
         LDX #0
-        LDA SID8580
+        LDA PLAYTYPE            ; PLAYTYPE_SID8_6581 or _8580
         BNE S8_COPY8580
 S8_COPY6581:
         LDA TABLE_6581, X
@@ -491,45 +495,55 @@ S8_COPY8580:
         RTS
 
 ; ============================================================
-; DETECT_SID — 6581 or 8580, from the moment oscillator 3 starts. The test
-; bit holds the oscillator at zero; released with the sawtooth selected, it
-; counts up by the frequency every cycle. Read 4 cycles after the write,
-; OSC3 ($D41B) shows $01 on a 6581 and still $00 on an 8580, whose OSC3
-; output lags one cycle (reSID wave.h; the 1541 Ultimate's SID player and
-; SIDDetector-II use the same test). A badline or an IRQ between the write
-; and the read would spoil it: call with the display off and IRQs off.
-; Any other value: try again; after three tries assume a 6581. FPGA SIDs
-; may answer like a 6581 whatever they emulate.
-; Out: SID8580 = 0 (6581) or 1 (8580); the model in the mode selector.
+; DETECT_SID — 6581 or 8580, by the Codebase64 "safe method" (SounDemon,
+; after a tip from Dag Lem, put together by FTC). Voice 3 at frequency
+; $FFFF is held by the test bit, then started as a sawtooth: OSC3 ($D41B)
+; read 4 cycles after that write is 3 on a 6581 and 2 on an 8580, whose
+; OSC3 lags a cycle (reSID wave.h). An ARMSID answers this very sequence
+; with the model it is set to (firmware 2.15 and later); otherwise its OSC3
+; runs ~16 cycles late. A badline or an IRQ between the write and the read
+; would spoil it: call with the display off and IRQs off. Any other value:
+; try again; after three tries the model is unknown.
+; Out: SID_MODEL = 0 (6581), 1 (8580) or 2 (unknown); its name in
+; STR_FOUND_MODEL for the mode selector.
 ; ============================================================
 DETECT_SID:
         LDY #3
 DS_AGAIN:
-        LDA #$48                ; pulse + test bit: oscillator 3 held at 0
+        LDA #$FF                ; test bit: oscillator 3 held at 0
         STA $D412
-        STA $D40F               ; frequency $48xx
-        LSR                     ; $24: sawtooth (ring has no effect), test off
-        STA $D412               ; oscillator 3 starts counting
-        LDX $D41B               ; read 4 cycles after the write
+        STA $D40E               ; frequency $FFFF
+        STA $D40F
+        LDA #$20                ; sawtooth, test bit and gate off: it starts
+        STA $D412
+        LDA $D41B               ; 4 cycles after the write
+        TAX
         LDA #0
         STA $D412
+        STA $D40E
         STA $D40F
-        CPX #2
-        BCC DS_FOUND            ; $00 or $01
+        TXA
+        EOR #3                  ; 3 (6581) -> 0, 2 (8580) -> 1
+        CMP #2
+        BCC DS_FOUND
         DEY
         BNE DS_AGAIN
-        LDX #1                  ; no answer: a 6581
+        LDA #2                  ; no answer: unknown
 DS_FOUND:
-        TXA
-        EOR #1                  ; $01 -> 0 (6581), $00 -> 1 (8580)
-        STA SID8580
-        BEQ DS_DONE
-        LDX #3
+        STA SID_MODEL
+        CMP #2
+        BCS DS_DONE             ; STR_FOUND_MODEL keeps "UNKNOWN"
+        TAY                     ; 0 or 1: the name at STR_MODELS + 0 or + 5
+        BEQ +
+        LDY #5
++       LDX #0
 DS_NAME:
-        LDA STR_8580, X         ; "8580" into the mode selector line
-        STA STR_SID8 + SID8_MODEL, X
-        DEX
-        BPL DS_NAME
+        LDA STR_MODELS, Y
+        STA STR_FOUND_MODEL, X
+        INY
+        INX
+        CPX #5                  ; four characters and the terminator
+        BNE DS_NAME
 DS_DONE:
         RTS
 
@@ -596,32 +610,41 @@ SAVED_D022: .byte 0
 SAVED_D023: .byte 0
 
 ; ============================================================
-; ShowModeSelector — 3-item playback mode selection menu
-; Returns the selected PLAYTYPE in A (the item's number).
+; ShowModeSelector — 4-item playback mode selection menu
+; Returns the selected PLAYTYPE in A (the item's number). The cursor starts
+; on the 8-bit line of the detected SID, the 6581 one if none answered;
+; the other model's line stays there for a SID the detection misjudges.
 ; Key handling: DOWN ($11) / UP ($91) move, wrapping, RETURN ($0D)
 ; confirms, RUN/STOP ($03) goes back to the menu.
 ; Uses polled SCNKEY+GETIN - CIA IRQs are disabled during menu.
 ; ============================================================
-MENU_ITEMS      = 3
+MENU_ITEMS      = 4
 MENU_CURSOR:    .byte 0         ; the item under the cursor, a PLAYTYPE
 MS_INVERT:      .byte 0         ; $80 while printing the selected item
 
 STR_TITLE:      .text "WAV PLAYER - SELECT MODE"
                 .byte 0
-STR_SID8:       .text "SID 8-BIT (6581)"
+STR_SID8_6581:  .text "SID 8-BIT 6581"
                 .byte 0
-SID8_MODEL      = 11            ; the model's offset in STR_SID8
-STR_8580:       .text "8580"
+STR_SID8_8580:  .text "SID 8-BIT 8580"
+                .byte 0
 STR_SID4:       .text "SID 4-BIT"
                 .byte 0
 STR_DIGIMAX:    .text "DIGIMAX"
                 .byte 0
+STR_FOUND:      .text "DETECTED SID: "
+STR_FOUND_MODEL: .text "UNKNOWN"     ; DETECT_SID writes the model over it
+                .byte 0
+STR_MODELS:     .text "6581"
+                .byte 0
+                .text "8580"
+                .byte 0
 
 ; One entry per PLAYTYPE: the text, and where it goes on the screen.
-MS_TEXT_LO:     .byte <STR_SID8, <STR_SID4, <STR_DIGIMAX
-MS_TEXT_HI:     .byte >STR_SID8, >STR_SID4, >STR_DIGIMAX
-MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4)
-MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4)
+MS_TEXT_LO:     .byte <STR_SID8_6581, <STR_SID8_8580, <STR_SID4, <STR_DIGIMAX
+MS_TEXT_HI:     .byte >STR_SID8_6581, >STR_SID8_8580, >STR_SID4, >STR_DIGIMAX
+MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4), <($0400 + 9*40 + 4)
+MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4), >($0400 + 9*40 + 4)
 
 ShowModeSelector:
         LDA #$00
@@ -630,10 +653,24 @@ ShowModeSelector:
         LDA #$93
         JSR CHROUT
 
-        LDA #PLAYTYPE_SID8
+        LDA SID_MODEL           ; 0 or 1: that model's 8-bit line
+        CMP #2
+        BCC MSSEL_START
+        LDA #PLAYTYPE_SID8_6581
+MSSEL_START:
         STA MENU_CURSOR
         LDA #0
         STA MS_INVERT
+
+        LDA #<STR_FOUND
+        STA $FB
+        LDA #>STR_FOUND
+        STA $FC
+        LDA #<($0400 + 12*40 + 4)
+        STA $FD
+        LDA #>($0400 + 12*40 + 4)
+        STA $FE
+        JSR PrintStringAt
 
         LDA #<STR_TITLE
         STA $FB
@@ -748,7 +785,7 @@ OPENINGFILEFAILED:  .text "OPENING WAV FILE FAILED"
 MEDIAPATH_BUF:  .fill 256, 0
 EXITKEY_WORK:   .fill 3, 0
 
-SID8580:        .byte 0         ; DETECT_SID: 0 = 6581, 1 = 8580
+SID_MODEL:      .byte 2         ; DETECT_SID: 0 = 6581, 1 = 8580, 2 = unknown
 
 .include "MahoneyTables.s"
 

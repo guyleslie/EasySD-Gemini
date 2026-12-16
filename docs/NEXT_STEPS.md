@@ -355,27 +355,38 @@ package, free to use) map each sample to that byte.
   Mahoney's averaged amplitude measurements a sine comes out at ~33 dB
   SINAD on either chip; single chips differ by about 1.6 steps of 256.
 - `DETECT_SID` tells the chips apart when the file is open, with the display
-  and IRQs off: voice 3's sawtooth is started from the test bit and OSC3
-  (`$D41B`) read 4 cycles later, `$01` on a 6581 and `$00` on an 8580, whose
-  OSC3 lags a cycle (reSID; the 1541 Ultimate's SID player and SIDDetector-II
-  use the same test). Anything else three times: a 6581. The mode selector
-  shows the result: `SID 8-BIT (6581)` or `(8580)`. FPGA SIDs (UltiSID) are
-  known to answer 6581 in 8580 mode; SwinSID/ARMSID may not reproduce the
-  filter imperfections at all, for which SID 4-BIT stays.
-- Mode selector: SID 8-BIT, SID 4-BIT, DIGIMAX; UP and DOWN wrap.
+  and IRQs off, by the Codebase64 "safe method" (SounDemon, after Dag Lem):
+  voice 3 at frequency `$FFFF` is started as a sawtooth from the test bit
+  and OSC3 (`$D41B`) read 4 cycles later, 3 on a 6581 and 2 on an 8580,
+  whose OSC3 lags a cycle. Anything else three times: unknown.
+- First hardware test (2026-12-16, ARMSID): `FOREVER SID.WAV` came out
+  heavily distorted. The first detection used frequency `$48xx` and read
+  `$01`/`$00`; ARMSID returns OSC3 ~16 cycles late (firmware 2.3 notes), so
+  it read 0 and played the 8580 table. Played through the wrong chip's
+  table, the music falls to ~9-13 dB SINAD, below SID 4-BIT's ~18 dB. From
+  firmware 2.15 ARMSID answers the Codebase64 sequence with the model it is
+  set to, hence the switch; its firmware 2.11 notes less distortion in
+  Musik Run/Stop. Whether its filter emulation follows Mahoney's tables is
+  unknown. FPGA SIDs (UltiSID) are known to answer 6581 in 8580 mode.
+- Mode selector: SID 8-BIT 6581, SID 8-BIT 8580, SID 4-BIT, DIGIMAX; UP and
+  DOWN wrap. The cursor starts on the detected model's 8-bit line (the 6581
+  one if unknown), and `DETECTED SID: 6581`, `8580` or `UNKNOWN` is shown
+  below, so a misjudged or emulated SID can still get the other table.
 - Converter: `wavtoeasysd.py --mode sid8` processes as `--mode sid` (80 Hz
   high-pass, compression, the loudest 0.5 % clipped, fades) at 256 levels.
   Such a file also suits DigiMax.
 
 Harness: the C64 model returns OSC3 for this test, the 8580 a cycle later.
-`wav` runs an 8580: the selector line, the SID setup registers and all 3000
-`$D418` values from the 8580 table; `return-dir` checks 500 values from the
-6581 table; `long-names` plays SID 4-BIT; `wav-digimax` reaches DIGIMAX with
-UP.
+`wav` runs an 8580: the detected line, the cursor, the SID setup registers
+and all 3000 `$D418` values from the 8580 table; `return-dir` checks 500
+values from the 6581 table, then picks the 8580 line by hand on a 6581 and
+checks 100 values from that table; `path-limits` plays SID 4-BIT;
+`wav-digimax` reaches DIGIMAX with UP.
 
-Hardware acceptance: the detected model on the selector matches the chip;
-`BAU SID.WAV` and `FOREVER SID.WAV` (made with `--mode sid8`) sound clearly
-cleaner than in SID 4-BIT; no clicks or level jumps in quiet passages.
+Hardware acceptance: the detected model matches the chip (or, on an ARMSID,
+its setting); `BAU SID.WAV` and `FOREVER SID.WAV` (made with `--mode sid8`)
+sound clearly cleaner than in SID 4-BIT on the detected line; no clicks or
+level jumps in quiet passages. On an ARMSID try both 8-bit lines.
 
 ---
 

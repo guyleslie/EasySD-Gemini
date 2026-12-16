@@ -355,14 +355,24 @@ function simulate(scenario, power, expectLoader = false) {
     board.run(300);
     return screen.split('\n').find(line => line.includes('ERROR 0')).trim();
   }
-  // The WAV player's SID 8-bit mode: the model it detected, shown in the mode
-  // selector, and the table it plays from: Mahoney's for that model.
-  function sid8(ws, model) {
+  // The WAV player's SID 8-bit mode: the model it detected, shown under the
+  // mode selector with the cursor on that model's line (6581 row 3, 8580 row
+  // 5), and the table of the line played (Mahoney's for that model).
+  function sid8(ws, model, played = model) {
     board.run(50);              // the selector draws its lines
-    assert.equal(ram[ws.SID8580], model === '8580' ? 1 : 0, 'SID model detected');
-    assert.equal(screenText(ram, 3).trim(), 'SID 8-BIT (' + model + ')', 'Mode selector line');
-    const table = ram.slice(ws['TABLE_' + model], ws['TABLE_' + model] + 256);
+    assert.equal(ram[ws.SID_MODEL], model === '8580' ? 1 : 0, 'SID model detected');
+    assert.equal(screenText(ram, 12).trim(), 'DETECTED SID: ' + model, 'Detected SID line');
+    for (const [row, line] of [[3, '6581'], [5, '8580']]) {
+      assert.equal(screenText(ram, row).trim(), 'SID 8-BIT ' + line, 'Mode selector line ' + row);
+      assert.equal(ram[0x400 + row * 40 + 4] >> 7, line === model ? 1 : 0, 'Cursor on line ' + row);
+    }
+    const table = ram.slice(ws['TABLE_' + played], ws['TABLE_' + played] + 256);
     return sample => table[sample];
+  }
+  // A key for a plugin's own GETIN loop: wait until the buffer is empty.
+  function keyRead(code) {
+    key(code);
+    assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
   }
   function keyWait(code, ms = 1500) {
     key(code);
@@ -667,8 +677,7 @@ function simulate(scenario, power, expectLoader = false) {
       const ws = symbols('wavplugin.txt');
       assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'Long WAV launch timeout');
       assert.equal(path(ws.MEDIAPATH_BUF), '/' + longWav);
-      key(0x11);                // SID 4-BIT, the second item
-      assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
+      for (let i = 0; i < 2; ++i) keyRead(0x11);   // SID 4-BIT, two lines down
       key(13);
       assert.ok(board.run(3500, () => at(ws.PlayRoutine)), 'Long WAV open timeout');
       const first = board.c64.sid.length;
@@ -723,7 +732,7 @@ function simulate(scenario, power, expectLoader = false) {
       const digimax = scenario === 'wav-digimax';
       const dac = digimax ? sample => sample : sid8(ws, '8580');
       if (digimax) {
-        key(0x91);              // up from the first item wraps to DIGIMAX
+        key(0x91);              // up from the 6581 line wraps to DIGIMAX
         assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
       }
       key(13);
@@ -1043,10 +1052,17 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(out.length, 500, 'Playback stopped after ' + out.length + ' samples');
       out.forEach(([, , value], i) => assert.equal(value, dac(sound[i]), 'Sample ' + i));
       selBack('SEL during SOUND.WAV playback');
+      // The other model's table stays selectable: DOWN to the 8580 line.
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
+      const dac8580 = sid8(ws, '6581', '8580');
+      keyRead(0x11);
       key(13);
       assert.ok(board.run(2000, () => at(ws.PLAYING)), 'WAV playback loop never ran');
+      const from = board.c64.sid.length;
       board.run(50);
+      const manual = board.c64.sid.slice(from).filter(w => w[1] === 0x18).slice(0, 100);
+      assert.equal(manual.length, 100, 'Playback stopped after ' + manual.length + ' samples');
+      manual.forEach(([, , value], i) => assert.equal(value, dac8580(sound[i]), 'SID 8-BIT 8580 sample ' + i));
       pluginBack('SPACE during SOUND.WAV playback', () => tapKey(7, 4));
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       pluginBack('RUN/STOP in the WAV mode selector', () => key(3));

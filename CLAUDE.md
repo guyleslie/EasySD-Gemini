@@ -124,7 +124,7 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 | Plugin | Extension | Real HW status |
 |--------|-----------|----------------|
 | KernalBridge (PRG loader, P2TK) | `.PRG` | ✅ working |
-| WavPlayer | `.WAV` | ✅ plays (SID 4-bit noisy by nature; the SID 8-bit mode with 6581/8580 detection is PC-tested only) |
+| WavPlayer | `.WAV` | ✅ plays (SID 4-bit noisy by nature; the SID 8-bit mode distorted on an ARMSID read as an 8580; its detection and a selectable table per model are PC-tested only) |
 | KoalaDisplayer | Koala picture saved as `.PRG` | ✅ working (2026-12-16) |
 | CvdPlayer (CVD video player) | `.CVD` (CVD2) | ✅ plays at 15 fps (2026-12-16) |
 
