@@ -27,7 +27,7 @@
 #define INVALID_CONTENT       0x11
 #define PLUGIN_NOT_FOUND      0x12  // /PLUGINS/<EXT>PLUGIN.PRG (or the folder) missing
 #define PLUGIN_DAMAGED        0x13  // plugin has the wrong load address or size
-#define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML or Ultimax CHIP
+#define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML (type 0 or REX) or Ultimax CHIP
 #define PATH_TOO_LONG         0x15
 #define SUCCESSFUL            0x80
 

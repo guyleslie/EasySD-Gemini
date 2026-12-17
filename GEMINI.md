@@ -137,7 +137,7 @@ EasySD can launch a limited set of `.CRT` cartridge image files directly from th
 
 **Mechanism:**
 1. Arduino detects `.crt`/`.CRT` extension and treats it as `TYPE_CARTRIDGE`.
-2. `IsSupportedCrt()` has checked the image before the menu was answered: type 0, one CHIP packet, up to 8 KB at `$8000` or page-aligned and ending at `$FFFF` from `$E000` up. The load address comes from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77).
+2. `IsSupportedCrt()` has checked the image before the menu was answered: one CHIP packet, type 0 up to 8 KB at `$8000` or page-aligned and ending at `$FFFF` from `$E000` up, or type 12 (REX Utility) up to 8 KB at `$8000`. The load address comes from the CHIP packet header bytes 76–77 (big-endian: `high` at 76, `low` at 77).
 3. ROM data is streamed from file offset 80 (64-byte CRT header + 16-byte CHIP header) to the C64 and written to RAM at the load address. C64 writes always reach underlying RAM even with EXROM low.
 4. `cartInterface.DisableCartridge()` is called **immediately** after the NMI transfer (before `workingFile.close()`), raising EXROM within ~30 µs. The ROML is gone before the launcher checks CBM80 at `$8004`, and a RAMTAS run by the cartridge or the KERNAL finds the full 64 KB RAM.
 5. **CARTRIDGE branch** (`LoaderStub.65s`, load high byte `$80`): for a CRT, and for a PRG at `$80xx` that carries the signature, run the KERNAL reset prologue and call its CBM80 check at `$FD02`. On a match, clear the signature byte at `$8004` in RAM and jump through `($8000)`. This prevents a second launch on reset. A missing signature falls back to `$FCE2`. Carts that inspect or restore their own signature may behave differently.
@@ -145,10 +145,12 @@ EasySD can launch a limited set of `.CRT` cartridge image files directly from th
 
 **Supported CRT types:**
 - Simple standard 8 KB (or 4 KB) ROML-only carts (hw_type=0, EXROM=0, GAME=1) with a CBM80 signature that tolerate running from RAM after transfer.
+- REX Utility carts (hw_type=12): an 8 KB ROML that reading `$DF00-$DFBF` turns off and `$DFC0-$DFFF` turns on again. They start as type 0 ones; a function that turns the ROM off to use the RAM under it overwrites its own code, because on EasySD that RAM is the code. Accepted 2026-12-17 to be tried one by one (Puma Copycard, Crack Modul, Emon, Final Coder, Happy Packer, Hires-Ripper, REX, TFG-Modul, TSI-Eprom on the card).
 - Simple Ultimax-mode CRTs (EXROM=1, GAME=0) with one ROMH image ending by `$FFFF` (8 KB at `$E000`, 4 KB at `$F000`) only when the code can tolerate the RAM-copy launch and does not depend on true GAME-low/Ultimax memory mapping after startup.
 
 **Known limitations:**
-- **16 KB cartridges** (EXROM=0, GAME=0): require GAME pin pulled low — EasySD PCB has only EXROM wired. Fundamentally unsupported with current hardware.
+- **16 KB cartridges** (EXROM=0, GAME=0): require GAME pin pulled low — EasySD PCB has only EXROM wired. Fundamentally unsupported with current hardware. Copied to RAM with `$01=$36` they would not run either: the ten checked (2026-12-17) all call IOINIT (`$FDA3`/`$FF84`), which sets `$01=$E7` and maps BASIC back over their upper half. The ten such files on the card were also cut short: the CHIP header says 16 KB, the file holds the first 8 KB, and the code jumps into the missing `$A000-$BFFF`.
+- **Epyx FastLoad** (hw_type=10): its loader runs from the last ROM page in the IO2 window (`$DF00`), which EasySD cannot supply.
 - **Utility/monitor carts** that rely on an indirect RAM jump vector set up by Kernal init (e.g. 64MON uses `JMP ($A000)` where `$A000` holds an uninitialised value): incompatible with the RAM-copy approach.
 - **Carts that run RAMTAS and then continue executing ROML**: ASSEMBLM.CRT has CBM80 and cold-starts at `$801C`, but it calls `JSR $FD50` and then `JSR $800C`. On a real cartridge `$800C` is still ROM; in EasySD RAM-copy mode `$FD50` can wipe the copied `$8000-$9FFF` image, so it falls through/fails.
 - **True Ultimax games that depend on GAME-low mapping**: EasySD v3 does not wire GAME and cannot keep a CRT image visible as ROM. The launcher gives a MAX game its I/O (`$35`) and the VIC its ROMH window (the `$3000` copy); what remains different is that the CPU reads and writes RAM at `$1000–$7FFF` and `$A000–$CFFF`, which are open in Ultimax mode. AVENGER.CRT (EXROM=1/GAME=0, load `$E000`, reset vector `$E035`) was filed here after a test with the `$01=$34` launcher, which hid I/O; retest it with the current launcher before taking it as the GAME limit.
@@ -168,7 +170,7 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27656 B in release and 30702 B in debug out of 32768 B.
+- Flash usage is 27670 B in release and 30716 B in debug out of 32768 B.
 - Static SRAM usage is 1470 B in release and 1474 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.

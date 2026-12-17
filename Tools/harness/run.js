@@ -43,12 +43,13 @@ function symbols(file) {
 // spin; a 16 KB CHIP is what the RAM launcher cannot run. Ultimax ROMH (any
 // load address but $8000): the reset vector starts code that sets the border
 // colour to 7 through I/O, writes $c3 to $c100 and spins.
-function cartridge(size = 8192, load = 0x8000) {
+function cartridge(size = 8192, load = 0x8000, type = 0) {
   const ultimax = load !== 0x8000;
   const crt = Buffer.alloc(80 + size);
   crt.write('C64 CARTRIDGE   ');
   crt.writeUInt32BE(64, 16);
   crt.writeUInt16BE(0x100, 20);
+  crt.writeUInt16BE(type, 22);
   // EXROM and GAME line states: 8 KB 0/1, 16 KB 0/0, Ultimax 1/0.
   crt[24] = ultimax ? 1 : 0;
   crt[25] = size > 8192 || ultimax ? 0 : 1;
@@ -223,6 +224,8 @@ function simulate(scenario, power, expectLoader = false) {
     // PRGs the RAM launcher cannot load: no data, the last page past $ffff,
     // or a page over its NMI vector and launcher (an $02a7 autostart).
     [{ name: 'EMPTY.PRG', bytes: Buffer.alloc(0) }, damaged],
+    // Epyx FastLoad (type 10) runs its loader from the last ROM page in IO2.
+    [{ name: 'EPYX.CRT', bytes: cartridge(8192, 0x8000, 10) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'HEADONLY.PRG', bytes: prg(0x801) }, damaged],
     [{ name: 'LOWLOAD.PRG', bytes: prg(0x2a7, Buffer.alloc(93, 0xea)) }, damaged],
     [{ name: 'OVERTOP.PRG', bytes: prg(0xc000, Buffer.alloc(0x4100, 0xea)) }, damaged],
@@ -279,8 +282,10 @@ function simulate(scenario, power, expectLoader = false) {
       name: 'RAM' + load.toString(16).toUpperCase() + '.PRG',
       bytes: prg(load, [0xa9, load >> 8, 0x8d, 0, 0xc1, 0x4c, 5, load >> 8]),
     }));
-    // A 4 KB ROML CRT, and an 8 KB ROML image saved as a PRG at $8000.
-    files.push({ name: 'ROM4K.CRT', bytes: cartridge(4096) },
+    // A REX Utility CRT (type 12), a 4 KB ROML CRT, and an 8 KB ROML image
+    // saved as a PRG at $8000.
+    files.push({ name: 'REX8K.CRT', bytes: cartridge(8192, 0x8000, 12) },
+      { name: 'ROM4K.CRT', bytes: cartridge(4096) },
       { name: 'ROM8000.PRG', bytes: prg(0x8000, cartridge().subarray(80)) });
   }
   if (scenario === 'empty') files = [];
@@ -915,7 +920,7 @@ function simulate(scenario, power, expectLoader = false) {
         assert.equal(ram[0xc100], load >> 8);
         checkSelToMenu('SEL after ' + files[row].name);
       }
-      // Both start through the CBM80 vector at $8000, which increments
+      // All three start through the CBM80 vector at $8000, which increments
       // $c100 once, and consume the signature as the CRT launch does.
       for (let row = banks.length; row < files.length; row++) {
         const count = ram[0xc100];

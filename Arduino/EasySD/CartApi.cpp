@@ -890,23 +890,28 @@ static void SendLoaderStub() {
 
 // The RAM launcher runs what fits a plain ROML or Ultimax slot: a type 0
 // cartridge whose single CHIP packet is up to 8 KB at $8000, or page-aligned
-// from $E000 up and ending at $FFFF. Bank-switched and 16 KB images would
-// start and then crash.
+// from $E000 up and ending at $FFFF. A REX Utility cartridge (type 12) is an
+// 8 KB ROML that reading $DF00-$DFBF turns off: it starts as a type 0 one,
+// and only what then uses the RAM under its ROM overwrites it. Bank-switched
+// and 16 KB images would start and then crash.
+static const uint8_t CRT_NORMAL = 0;
+static const uint8_t CRT_REX = 12;
 static bool IsSupportedCrt(File& file) {
   // CRT header and the first CHIP header. ni[130+] is free during command
   // dispatch (see HandleOpenFile); a local copy would cost 80 B of stack.
   uint8_t* head = sharedBuf.ni + 194;
   if (!file.seek(0) || file.read(head, 80) != 80 ||
-      memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] || head[23] ||
+      memcmp_P(head, PSTR("C64 CARTRIDGE"), 13) != 0 || head[22] ||
       memcmp_P(head + 64, PSTR("CHIP"), 4) != 0) {
     return false;
   }
+  const uint8_t type = head[23];
   const uint16_t load = ((uint16_t)head[76] << 8) | head[77];
   const uint16_t size = ((uint16_t)head[78] << 8) | head[79];
   if (size == 0 || file.size() != 80UL + size) return false;  // one CHIP only
-  if (load == 0x8000) return size <= 0x2000;  // 4 KB ROML images too
+  if (load == 0x8000) return (type == CRT_NORMAL || type == CRT_REX) && size <= 0x2000;  // 4 KB too
   // ROMH needs its reset vector at $FFFC and whole pages through $FFFF.
-  return load >= 0xE000 && !(load & 255) && 0x10000UL - load == size;
+  return type == CRT_NORMAL && load >= 0xE000 && !(load & 255) && 0x10000UL - load == size;
 }
 
 // The loader writes whole 256-byte pages from the load address, the last one

@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-17. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27656 / 32768 B (84%, 5112 B free) | 1470 / 2048 B (578 B free) |
-| debug | 30702 / 32768 B (93%, 2066 B free) | 1474 / 2048 B (574 B free) |
+| release | 27670 / 32768 B (84%, 5098 B free) | 1470 / 2048 B (578 B free) |
+| debug | 30716 / 32768 B (93%, 2052 B free) | 1474 / 2048 B (574 B free) |
 
 Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
 launcher is embedded in the Nano image. The EPROM code has not changed.
@@ -245,6 +245,16 @@ already done by the loader's RESTOR, and the `SHOULD_RUN_BASIC` subroutine
 call are gone. The harness `prg-types` Ultimax CRT checks the copy, and the
 check fails with the old launcher. The stub is in the firmware: it needs an
 ISP flash. Acceptance: Jupiter Lander, Kickman, Clowns show their sprites.
+
+**REX Utility CRTs (type 12) are accepted (2026-12-17).** They are 8 KB
+ROMLs at `$8000` with CBM80, like type 0, plus a switch: reading
+`$DF00-$DFBF` turns the ROM off, `$DFC0-$DFFF` on. They start; a function
+that turns the ROM off to use the RAM under it overwrites itself, as on
+EasySD that RAM is the code. Nine are on the card, to be tried one by one.
+Harness: `prg-banks` starts one, `launch-errors` refuses an Epyx FastLoad
+(type 10). The CRTs the firmware still refuses were deleted from the card
+(copies in the PC's `recovery sd/8k CRT`): ten 16 KB images cut to their
+first 8 KB, Epyx FastLoad and Expert.
 
 ---
 
