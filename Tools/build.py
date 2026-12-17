@@ -1370,6 +1370,8 @@ def main(argv: Sequence[str]) -> int:
         out = ctx.build_dir / "harness"
         build_core(ctx, build_arduino=True, arduino_debug=int(args.debug), menu_prg_name="easysd.prg")
         build_plugins(ctx, ensure_core_prereq=False)  # the media scenarios put them in /PLUGINS
+        if args.scenario.startswith("wav") or args.scenario in ("all", "timing"):
+            run_cmd([node, "--test", harness / "wav.test.js"], cwd=ctx.repo_root)
         size = arduino_compile(ctx, debug_mode=args.debug, output_dir=out, cache_size=False)
         cmd = [node, harness / "run.js", "--scenario", args.scenario]
         if size:

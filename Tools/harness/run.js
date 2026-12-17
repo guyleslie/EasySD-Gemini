@@ -126,8 +126,8 @@ function wav(samples) {
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
   header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(11025, 24);
-  header.writeUInt32LE(11025, 28);
+  header.writeUInt32LE(WAV_RATE, 24);
+  header.writeUInt32LE(WAV_RATE, 28);
   header.writeUInt16LE(1, 32);
   header.writeUInt16LE(8, 34);
   header.write('data', 36);
@@ -137,7 +137,7 @@ function wav(samples) {
 
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
 const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD', 'cvd-slow': 'VIDEO.CVD' };
-const WAV_SAMPLES = 3000, CVD_PICTURES = 7, CVD_FPS = 15;
+const WAV_RATE = 10947, CVD_PICTURES = 7, CVD_FPS = 15;
 // return-dir: a Koala picture saved as a PRG ($6000, 10003 bytes), and the directory
 // two long names deep that every launch there must come back to.
 const PICTURE = Buffer.concat([Buffer.from([0, 0x60]), noise(10001, 5)]);
@@ -234,7 +234,9 @@ function simulate(scenario, power, expectLoader = false) {
     ];
   }
   const media = MEDIA[scenario];
-  const sound = noise(WAV_SAMPLES, 1);
+  // wav plays an 8580 across the 16-bit boundary of the sample count.
+  const sid8580 = scenario === 'wav';
+  const sound = noise(sid8580 ? 65536 + 3000 : 3000, 1);
   const video = cvdFile(CVD_PICTURES, CVD_FPS, length => noise(length, 2));
   // Match mark_sd_system_items_hidden() in the Windows release bundle.
   const plugins = names => ({ name: 'PLUGINS', hidden: true, files: names.map(name =>
@@ -305,8 +307,7 @@ function simulate(scenario, power, expectLoader = false) {
   if (scenario === 'read-timeout') card.silentSectors.add(dataStart + 10);
   const board = new Board(flash, loadRoms(), card, args.trace, Number(args['drop-nmi']), power);
   const { ram, cpu } = board.c64;
-  // The WAV player tells the two SIDs apart: wav runs an 8580, the rest a 6581.
-  if (scenario === 'wav') board.c64.sidModel = '8580';
+  if (sid8580) board.c64.sidModel = '8580';
   if (power.dirtyRam) {
     // Reproducible, non-zero power-up contents. Leave both CPUs' I/O
     // registers alone, including the 6510 port at $00/$01.
@@ -357,15 +358,21 @@ function simulate(scenario, power, expectLoader = false) {
   }
   // The WAV player's SID 8-bit mode: the model it detected, shown under the
   // mode selector with the cursor on that model's line (6581 row 3, 8580 row
-  // 5), and the table of the line played (Mahoney's for that model).
-  function sid8(ws, model, played = model) {
+  // 5; on an ARMSID set to 8580 the ARM2SID line, row 7), and the lookup
+  // table of the line played.
+  const MODE_LINES = [[3, 'SID 8-BIT 6581'], [5, 'SID 8-BIT 8580'], [7, 'SID 8-BIT ARM2SID'],
+    [9, 'SID 4-BIT'], [11, 'DIGIMAX']];
+  function sid8(ws, model, played = model, armsid = false) {
     board.run(50);              // the selector draws its lines
     assert.equal(ram[ws.SID_MODEL], model === '8580' ? 1 : 0, 'SID model detected');
-    assert.equal(screenText(ram, 12).trim(), 'DETECTED SID: ' + model, 'Detected SID line');
-    for (const [row, line] of [[3, '6581'], [5, '8580']]) {
-      assert.equal(screenText(ram, row).trim(), 'SID 8-BIT ' + line, 'Mode selector line ' + row);
-      assert.equal(ram[0x400 + row * 40 + 4] >> 7, line === model ? 1 : 0, 'Cursor on line ' + row);
+    assert.equal(ram[ws.SID_ARMSID], armsid ? 0x80 : 0, 'ARMSID detected');
+    assert.equal(screenText(ram, 14).trim(), 'DETECTED SID: ' + (armsid ? 'ARMSID ' : '') + model, 'Detected SID line');
+    const cursor = armsid ? 7 : model === '8580' ? 5 : 3;
+    for (const [row, line] of MODE_LINES) {
+      assert.equal(screenText(ram, row).trim(), line, 'Mode selector line ' + row);
+      assert.equal(ram[0x400 + row * 40 + 4] >> 7, row === cursor ? 1 : 0, 'Cursor on line ' + row);
     }
+    assert.deepEqual([...board.c64.io.subarray(0x41d, 0x420)], [0, 0, 0], 'ARMSID interface closed');
     const table = ram.slice(ws['TABLE_' + played], ws['TABLE_' + played] + 256);
     return sample => table[sample];
   }
@@ -680,7 +687,7 @@ function simulate(scenario, power, expectLoader = false) {
       const ws = symbols('wavplugin.txt');
       assert.ok(board.run(6000, () => at(ws.MSSEL_LOOP)), 'Long WAV launch timeout');
       assert.equal(path(ws.MEDIAPATH_BUF), '/' + longWav);
-      for (let i = 0; i < 2; ++i) keyRead(0x11);   // SID 4-BIT, two lines down
+      for (let i = 0; i < 3; ++i) keyRead(0x11);   // SID 4-BIT, three lines down
       key(13);
       assert.ok(board.run(3500, () => at(ws.PlayRoutine)), 'Long WAV open timeout');
       const first = board.c64.sid.length;
@@ -757,10 +764,11 @@ function simulate(scenario, power, expectLoader = false) {
       // the DigiMax run is cut short by a C64 reset.
       const log = digimax ? board.c64.portB : board.c64.sid;
       const first = log.length;
-      const count = digimax ? 500 : WAV_SAMPLES;
+      const count = digimax ? 500 : sound.length;
       const finish = startStream(digimax ? 'digimax' : 'sid', sound);
       const start = board.c64.cycle;
-      assert.ok(board.run(500, () => log.length >= first + count), 'Playback stopped after ' + (log.length - first));
+      const timeout = Math.ceil(1000 * count / WAV_RATE) + 500;
+      assert.ok(board.run(timeout, () => log.length >= first + count), 'Playback stopped after ' + (log.length - first));
       const timing = finish(count);
       board.c64.cia1.onTimerA = null;
       const out = log.slice(first).filter(w => digimax || w[1] === 0x18);
@@ -771,13 +779,17 @@ function simulate(scenario, power, expectLoader = false) {
         assert.equal(w.at(-1), dac(sound[i]), 'DAC sample ' + i);
         assert.equal(timers[i] - timers[0], i * 90, 'Timer A drift at sample ' + i);
         latencies.push(cycle - timers[i]);
-        if (i) gaps.push(cycle - out[i - 1][0]);
+        if (i) {
+          const gap = cycle - out[i - 1][0];
+          if (!digimax) assert.equal(gap, 90, 'SID write period at sample ' + i);
+          gaps.push(gap);
+        }
       });
       const range = a => Math.min(...a) + '..' + Math.max(...a);
       board.log('Timer to DAC ' + range(latencies) + ', DAC periods ' + range(gaps) +
         ', first IRQ entry after ' + (start - timers[0]) + ' cycles');
       assert.ok(latencies.every(t => t >= 0 && t < 90), 'Timer to DAC latency ' + range(latencies));
-      assert.ok(gaps.every(g => g >= 87 && g <= 93), 'Sample period ' + range(gaps));
+      if (digimax) assert.ok(gaps.every(g => g >= 87 && g <= 93), 'DigiMax period ' + range(gaps));
       pass(count + (digimax ? ' samples exact' : ' SID 8-bit samples exact on an 8580') +
         ' at 90 cycles, DAC periods ' + range(gaps) + ' cycles, ' + timing);
       if (digimax) {
@@ -1067,6 +1079,21 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(manual.length, 100, 'Playback stopped after ' + manual.length + ' samples');
       manual.forEach(([, , value], i) => assert.equal(value, dac8580(sound[i]), 'SID 8-BIT 8580 sample ' + i));
       pluginBack('SPACE during SOUND.WAV playback', () => tapKey(7, 4));
+      // An ARMSID set to 8580: its line and the table measured on an ARM2SID.
+      board.c64.armsid = true;
+      board.c64.sidModel = '8580';
+      launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
+      const dacArmsid = sid8(ws, '8580', 'ARM2SID', true);
+      key(13);
+      assert.ok(board.run(2000, () => at(ws.PLAYING)), 'ARMSID playback loop never ran');
+      const fromArmsid = board.c64.sid.length;
+      board.run(50);
+      const armsid = board.c64.sid.slice(fromArmsid).filter(w => w[1] === 0x18).slice(0, 100);
+      assert.equal(armsid.length, 100, 'Playback stopped after ' + armsid.length + ' samples');
+      armsid.forEach(([, , value], i) => assert.equal(value, dacArmsid(sound[i]), 'SID 8-BIT ARM2SID sample ' + i));
+      pluginBack('RETURN during ARMSID playback', () => tapKey(0, 1));
+      board.c64.armsid = false;
+      board.c64.sidModel = '6581';
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       pluginBack('RUN/STOP in the WAV mode selector', () => key(3));
       const cs = symbols('cvdplugin.txt');

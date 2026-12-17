@@ -6,11 +6,14 @@
 ;   1 = SID 8-bit 8580  — sample -> Mahoney's 8580 table -> $D418
 ;                         (MahoneyTables.s); the selector starts on the
 ;                         detected model's line
-;   2 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
-;   3 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
-; Both SID modes run the same IRQ handler: it writes D418_TABLE[sample].
+;   2 = SID 8-bit ARM2SID — as 1, with a table measured on an ARM2SID in
+;                         8580 emulation (Arm2SidTable.s, Tools/sidrec);
+;                         the selector starts here on an ARMSID set to 8580
+;   3 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
+;   4 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
+; The SID modes run the same IRQ handler: it writes D418_TABLE[sample].
 ;
-; Streaming: Arduino IO2 double-buffer (64+64 bytes), /IO2 trigger at
+; Streaming: Arduino IO2 double-buffer (200+200 bytes), /IO2 trigger at
 ; MODULATION_ADDRESS ($DF00), data read from ROML at CARTRIDGE_BANK_VALUE ($80AB).
 ; PAL CIA1 Timer A reload=89 -> 985248/90 = 10947 Hz ~= 11kHz.
 ;
@@ -23,15 +26,17 @@
 .enc "screen"    ; all .text literals use C64 screen codes
 
 ; ---- Plugin-local zero page ----
-PLAYTYPE        = $A3           ; 0/1=SID 8-bit 6581/8580, 2=SID 4-bit, 3=DigiMax
+PLAYTYPE        = $A3           ; zero-based selector row
 ; $8B-$8E are free for plugins (CartZpMap.inc).
+SID_SAVED_A     = $8E           ; private while SID playback owns the IRQ
 LEFT            = $8B           ; 3 bytes: samples left, see COUNT_SAMPLES
 
 ; ---- Constants ----
 PLAYTYPE_SID8_6581 = 0
 PLAYTYPE_SID8_8580 = 1
-PLAYTYPE_SID4      = 2
-PLAYTYPE_DIGIMAX   = 3
+PLAYTYPE_ARM2SID   = 2
+PLAYTYPE_SID4      = 3
+PLAYTYPE_DIGIMAX   = 4
 WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
 ; ---- Macro includes (must come before first use) ----
@@ -100,18 +105,6 @@ ERROR_OPENING_FILE:
         RTS                     ; never reached
 
 ; ============================================================
-; SeekPastWavHeader — skip the 44-byte PCM WAV header
-; ============================================================
-SeekPastWavHeader:
-        LDA #<WAV_HEADER_SIZE
-        STA ZP_IRQ_API_SEEK_LO
-        LDA #>WAV_HEADER_SIZE
-        STA ZP_IRQ_API_SEEK_HI
-        LDX #SEEK_DIRECTION_START
-        JSR PROT_SeekFile
-        RTS
-
-; ============================================================
 ; STREAMFILE — seek past header, start IO2 stream, launch IRQ
 ; ============================================================
 STREAMFILE:
@@ -129,12 +122,13 @@ STREAMFILE:
         LDY #$80
         JSR PROT_Stream
 
+StartPlayback:
         #EXITKEY_INIT EXITKEY_WORK
         JSR SETUPMUSICTRANSFER  ; install IRQ handler, start CIA1, CLI
 
-        ; Playback runs in the CIA1 Timer A IRQ handler. The main loop is a
-        ; JMP to itself, so the IRQ always starts 0-2 cycles after the timer
-        ; and the samples come out evenly spaced. Every 256 samples (23 ms) the
+        ; Playback runs in the CIA1 Timer A IRQ handler. The three-cycle
+        ; JMP keeps the SID handler in phase with the 90-cycle timer.
+        ; Every 256 samples (23 ms) the
         ; handler points the JMP at KEYCHECK, after the last one at
         ; STOP_PLAYBACK (COUNTSAMPLE). SEL also ends playback, from the firmware.
 PLAYING:
@@ -143,7 +137,12 @@ PLAYING:
 KEYCHECK:
         LDA #<PLAYING           ; wait again first: the handler points the
         STA PLAYING + 1         ; JMP elsewhere only 256 samples from now
+        ; Keep the no-key path in phase with the SID IRQ. The foreground
+        ; owns A and the status flags only. Leave X and Y to the player.
+        NOP
+        NOP
         #EXITKEY_POLL EXITKEY_WORK
+        BIT LEFT                ; 3 cycles, preserves carry
         BCC PLAYING
 
 STOP_PLAYBACK:
@@ -175,6 +174,20 @@ LEAVE_HALT:
 .if (KEYCHECK >> 8) != (PLAYING >> 8) || (STOP_PLAYBACK >> 8) != (PLAYING >> 8)
 .error "COUNTSAMPLE sets only the low byte of the main loop's JMP"
 .endif
+
+; ============================================================
+; SeekPastWavHeader — skip the 44-byte PCM WAV header. It sits after the
+; main loop: before it, PLAYING, KEYCHECK and STOP_PLAYBACK would cross a
+; page (see the check above).
+; ============================================================
+SeekPastWavHeader:
+        LDA #<WAV_HEADER_SIZE
+        STA ZP_IRQ_API_SEEK_LO
+        LDA #>WAV_HEADER_SIZE
+        STA ZP_IRQ_API_SEEK_HI
+        LDX #SEEK_DIRECTION_START
+        JSR PROT_SeekFile
+        RTS
 
 ; ============================================================
 ; COUNT_SAMPLES — LEFT = the samples after the 44-byte header, from the
@@ -226,17 +239,26 @@ CS_NONE:
         SEC
         RTS
 
-; One sample played: count it down (COUNT_SAMPLES). 8 cycles; every 256th
-; sample 21, which points the main loop at KEYCHECK, or after the last
-; sample at STOP_PLAYBACK. Uses A.
+; Count one sample (COUNT_SAMPLES). The usual path takes 8 cycles.
+; When the low byte runs out, point the main loop at KEYCHECK or, on
+; the last sample, STOP_PLAYBACK. Argument 1 keeps the high count in X.
 COUNTSAMPLE .macro
         DEC LEFT
         BNE counted
         LDA #<KEYCHECK
         DEC LEFT + 1
         BNE point
+        .if \1                  ; SID mode holds LEFT + 2 in X
+        DEX
+        NOP                     ; 4 cycles, leaves Z from DEX intact
+        .else
         DEC LEFT + 2
+        .endif
         BNE point
+        ; On the last byte, SEI in the foreground can be one instruction
+        ; too late. Stop Timer A before RTI so no extra IRQ reads padding.
+        LDA #0
+        STA CIA_1_BASE + CIA_TIMER_A_CTRL
         LDA #<STOP_PLAYBACK
 point   STA PLAYING + 1
 counted
@@ -250,36 +272,39 @@ counted
 ; 8-bit mode, the upper nibble (0-15, the master volume) in 4-bit mode.
 ;
 ; PAL timing: CIA1 reload=89 -> period=90 cycles -> 10947 Hz ~= 11kHz
-; Registers saved: A, Y  (X not used)
+; X holds the high count and Y indexes the table. Preserve A for KEYCHECK.
+; IRQ entry through RTI costs 66 cycles normally, leaving 8 whole JMPs.
+; On a low or middle byte wrap it costs 79 or 85 cycles respectively.
+; KEYCHECK's no-key path and the timer start below match both CIA phases.
 ; ============================================================
-.align $100
+.align $10
 PlayRoutine:
-        PHA                             ; save A
+        STA SID_SAVED_A                 ; 3 cycles each for save and restore
 
         #SETBANK PP_CONFIG_DEFAULT      ; expose ROML ($8000) + I/O ($D000)
 
         ; Everything between the /IO2 strobe and the ROML read is time the
         ; Arduino has to put the byte on the page lines. Its INT1 handler can
         ; wait behind the Timer0 (millis) interrupt for ~6.4 us, longer than
-        ; the old 6-cycle gap, so the register save and the IRQ acknowledge
-        ; run in between: 15 cycles now, and the handler is no longer.
+        ; the old 6-cycle gap, so leave 15 cycles between strobe and read.
         LDA MODULATION_ADDRESS          ; trigger /IO2 - Arduino sets the page
-        TYA                             ; save Y via stack
-        PHA
+        BIT LEFT                        ; 3 + 2 + 4 + 2 + 4 cycles to ROML
+        NOP
         LDA CIA_1_BASE + CIA_INT_MASK   ; ACK CIA1 Timer A IRQ
         NOP
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus at $80AB
         TAY                             ; byte -> Y as the table index
         LDA D418_TABLE, Y               ; page-aligned: always 4 cycles
         STA $D418                       ; SID master volume DAC
-        #COUNTSAMPLE
+        #COUNTSAMPLE 1                  ; high count in X
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore normal banking
 
-        PLA                             ; restore Y
-        TAY
-        PLA                             ; restore A
+        LDA SID_SAVED_A
         RTI
+.if (>PlayRoutine) != (>*)
+.error "SID counter branch crosses page"
+.endif
 
 ; ============================================================
 ; PlayDigimax — CIA1 Timer A ISR, DigiMax 8-bit mode
@@ -292,7 +317,7 @@ PlayRoutine:
 ;
 ; Registers saved: A only  (X, Y not used)
 ; ============================================================
-.align $100
+.align $10
 PlayDigimax:
         PHA                             ; save A
 
@@ -303,12 +328,15 @@ PlayDigimax:
         NOP                             ; see PlayRoutine: 10 cycles in all
         LDA CARTRIDGE_BANK_VALUE        ; read byte from ROML bus
         STA CIA_2_BASE + DATA_B         ; $DD01 -> DigiMax DAC, /PC2 auto-latches
-        #COUNTSAMPLE
+        #COUNTSAMPLE 0                  ; high count in LEFT + 2
 
         #SETBANK PP_CONFIG_RAM_ON_ROM   ; restore banking
 
         PLA                             ; restore A
         RTI
+.if (>PlayDigimax) != (>*)
+.error "DigiMax counter branch crosses page"
+.endif
 
 ; ============================================================
 ; SETUPMUSICTRANSFER — install chosen IRQ handler, start CIA1
@@ -329,6 +357,7 @@ SetupSid4:
         JSR DIGI_Init           ; prime SID voices for 4-bit digi output
         JSR PREPARESHIFTBIT
 SetupSidIrq:
+        LDX LEFT + 2            ; keep X across all SID interrupts
         ; $01=$35: the KERNAL ROM is off, so the CPU takes its IRQ vector from
         ; the RAM at $FFFE and never reaches the KERNAL's $0314 dispatch. The
         ; handlers save their own registers and end in RTI for this reason.
@@ -356,6 +385,8 @@ SetupInterrupt:
         LDA #(CRA_FORCE_LOAD + CRA_START)       ; continuous mode, force load
         STA CIA_1_BASE + CIA_TIMER_A_CTRL
         LDA CIA_1_BASE + CIA_INT_MASK           ; ACK any latched interrupt before CLI
+        NOP                                     ; align the first IRQ with JMP PLAYING
+        NOP
         CLI                                     ; IRQ playback begins here
         RTS
 
@@ -450,8 +481,8 @@ PRSB_LOOP:
 ; technical details, 2014): every voice held at its pulse level by the
 ; test bit, with a full envelope; the filter wide open, voices 1 and 2
 ; through it. Its gain is close to -1 but not quite, so the filter mode
-; bits, voice 3 off and the volume in one $D418 byte select from about 250
-; levels instead of 16. D418_TABLE gets the table of the model chosen in
+; bits, voice 3 off and the volume in one $D418 byte select more than 16
+; levels (88 register values for 8580). D418_TABLE gets the model chosen in
 ; the mode selector (PLAYTYPE).
 ; ============================================================
 SID8_Init:
@@ -479,7 +510,10 @@ S8_CLEAR:
         LDA #$03                ; voices 1 and 2 through the filter
         STA $D417
         LDX #0
-        LDA PLAYTYPE            ; PLAYTYPE_SID8_6581 or _8580
+        LDA PLAYTYPE
+        CMP #PLAYTYPE_ARM2SID
+        BEQ S8_COPYARM2SID
+        CMP #PLAYTYPE_SID8_6581
         BNE S8_COPY8580
 S8_COPY6581:
         LDA TABLE_6581, X
@@ -493,6 +527,12 @@ S8_COPY8580:
         INX
         BNE S8_COPY8580
         RTS
+S8_COPYARM2SID:
+        LDA TABLE_ARM2SID, X
+        STA D418_TABLE, X
+        INX
+        BNE S8_COPYARM2SID
+        RTS
 
 ; ============================================================
 ; DETECT_SID — 6581 or 8580, by the Codebase64 "safe method" (SounDemon,
@@ -503,9 +543,10 @@ S8_COPY8580:
 ; with the model it is set to (firmware 2.15 and later); otherwise its OSC3
 ; runs ~16 cycles late. A badline or an IRQ between the write and the read
 ; would spoil it: call with the display off and IRQs off. Any other value:
-; try again; after three tries the model is unknown.
-; Out: SID_MODEL = 0 (6581), 1 (8580) or 2 (unknown); its name in
-; STR_FOUND_MODEL for the mode selector.
+; try again; after three tries the model is unknown. DETECT_ARMSID then
+; asks the chip whether it is an ARMSID.
+; Out: SID_MODEL = 0 (6581), 1 (8580) or 2 (unknown), SID_ARMSID; the
+; name in STR_FOUND_MODEL for the mode selector.
 ; ============================================================
 DETECT_SID:
         LDY #3
@@ -531,20 +572,89 @@ DS_AGAIN:
         LDA #2                  ; no answer: unknown
 DS_FOUND:
         STA SID_MODEL
-        CMP #2
-        BCS DS_DONE             ; STR_FOUND_MODEL keeps "UNKNOWN"
-        TAY                     ; 0 or 1: the name at STR_MODELS + 0 or + 5
-        BEQ +
-        LDY #5
-+       LDX #0
+        JSR DETECT_ARMSID
+        LDX #0                  ; "ARMSID " first on one
+        BIT SID_ARMSID
+        BPL DS_MODEL
+        LDY #0
+DS_PREFIX:
+        LDA STR_ARMSID, Y
+        BEQ DS_MODEL
+        STA STR_FOUND_MODEL, X
+        INX
+        INY
+        BNE DS_PREFIX
+DS_MODEL:
+        LDY SID_MODEL           ; 6581, 8580 or UNKNOWN, with its terminator
+        LDA DS_MODEL_AT, Y
+        TAY
 DS_NAME:
         LDA STR_MODELS, Y
         STA STR_FOUND_MODEL, X
-        INY
+        BEQ DS_DONE
         INX
-        CPX #5                  ; four characters and the terminator
+        INY
         BNE DS_NAME
 DS_DONE:
+        RTS
+DS_MODEL_AT:    .byte 0, 5, 10  ; SID_MODEL -> its name in STR_MODELS
+
+; ============================================================
+; DETECT_ARMSID — is the SID an ARMSID or ARM2SID? Their configuration
+; interface, as the maker's tester uses it (nobomi.cz asid_t212.c) and
+; SIDDetector-II (Checkarmsid): "dis" in PETSCII ($44 $49 $53) written to
+; $D41F, $D41E, $D41D opens it and the chip answers "no" ($4E $4F) in
+; $D41B/$D41C; $00 written to $D41D closes it. A real SID has no
+; registers at $D41D-$D41F, and its ENV3 ($D41C) is 0 after the silence
+; below. The waits are SIDDetector-II's, 6.7 ms each. Call with IRQs off.
+; Out: SID_ARMSID = $80 on an ARMSID or ARM2SID, otherwise 0.
+; ============================================================
+DETECT_ARMSID:
+        LDA #0
+        STA SID_ARMSID
+        LDX #$18
+DA_CLEAR:
+        STA $D400, X            ; silence, voice 3's envelope released
+        DEX
+        BPL DA_CLEAR
+        STA $D41D
+        STA $D41E
+        STA $D41F
+        JSR ARMSID_WAIT
+        LDA #$44                ; "d"
+        STA $D41F
+        LDA #$49                ; "i"
+        STA $D41E
+        LDA #$53                ; "s"
+        STA $D41D
+        JSR ARMSID_WAIT
+        LDA $D41B
+        CMP #$4E                ; "n"
+        BNE DA_CLOSE
+        LDA $D41C
+        CMP #$4F                ; "o"
+        BNE DA_CLOSE
+        LDA #$80
+        STA SID_ARMSID
+DA_CLOSE:
+        LDA #0                  ; the tester closes it with three writes
+        STA $D41D
+        STA $D41D
+        STA $D41D
+        STA $D41E
+        STA $D41F
+ARMSID_WAIT:
+        LDY #2                  ; 2 x 256 x 13 cycles
+        LDX #0
+AW_LOOP:
+        NOP
+        NOP
+        NOP
+        NOP
+        DEX
+        BNE AW_LOOP
+        DEY
+        BNE AW_LOOP
         RTS
 
 ; ============================================================
@@ -610,41 +720,41 @@ SAVED_D022: .byte 0
 SAVED_D023: .byte 0
 
 ; ============================================================
-; ShowModeSelector — 4-item playback mode selection menu
+; ShowModeSelector — playback mode selection menu
 ; Returns the selected PLAYTYPE in A (the item's number). The cursor starts
 ; on the 8-bit line of the detected SID, the 6581 one if none answered;
-; the other model's line stays there for a SID the detection misjudges.
+; on an ARMSID set to 8580 the ARM2SID line, on one set otherwise SID 4-BIT.
+; The other lines stay there for a SID the detection misjudges.
 ; Key handling: DOWN ($11) / UP ($91) move, wrapping, RETURN ($0D)
 ; confirms, RUN/STOP ($03) goes back to the menu.
 ; Uses polled SCNKEY+GETIN - CIA IRQs are disabled during menu.
 ; ============================================================
-MENU_ITEMS      = 4
+MENU_ITEMS      = 5
 MENU_CURSOR:    .byte 0         ; the item under the cursor, a PLAYTYPE
 MS_INVERT:      .byte 0         ; $80 while printing the selected item
 
 STR_TITLE:      .text "WAV PLAYER - SELECT MODE"
-                .byte 0
-STR_SID8_6581:  .text "SID 8-BIT 6581"
-                .byte 0
-STR_SID8_8580:  .text "SID 8-BIT 8580"
                 .byte 0
 STR_SID4:       .text "SID 4-BIT"
                 .byte 0
 STR_DIGIMAX:    .text "DIGIMAX"
                 .byte 0
 STR_FOUND:      .text "DETECTED SID: "
-STR_FOUND_MODEL: .text "UNKNOWN"     ; DETECT_SID writes the model over it
-                .byte 0
+STR_FOUND_MODEL: .fill 16, 0    ; DETECT_SID writes the name here
 STR_MODELS:     .text "6581"
                 .byte 0
                 .text "8580"
                 .byte 0
+                .text "UNKNOWN"
+                .byte 0
+STR_ARMSID:     .text "ARMSID "
+                .byte 0
 
 ; One entry per PLAYTYPE: the text, and where it goes on the screen.
-MS_TEXT_LO:     .byte <STR_SID8_6581, <STR_SID8_8580, <STR_SID4, <STR_DIGIMAX
-MS_TEXT_HI:     .byte >STR_SID8_6581, >STR_SID8_8580, >STR_SID4, >STR_DIGIMAX
-MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4), <($0400 + 9*40 + 4)
-MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4), >($0400 + 9*40 + 4)
+MS_TEXT_LO:     .byte <STR_SID8_6581, <STR_SID8_8580, <STR_ARM2SID, <STR_SID4, <STR_DIGIMAX
+MS_TEXT_HI:     .byte >STR_SID8_6581, >STR_SID8_8580, >STR_ARM2SID, >STR_SID4, >STR_DIGIMAX
+MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4), <($0400 + 9*40 + 4), <($0400 + 11*40 + 4)
+MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4), >($0400 + 9*40 + 4), >($0400 + 11*40 + 4)
 
 ShowModeSelector:
         LDA #$00
@@ -654,6 +764,16 @@ ShowModeSelector:
         JSR CHROUT
 
         LDA SID_MODEL           ; 0 or 1: that model's 8-bit line
+        BIT SID_ARMSID
+        BPL MSSEL_SID
+        CMP #1                  ; an ARMSID set to 8580: the measured table
+        BNE MSSEL_ARMSID_OTHER
+        LDA #PLAYTYPE_ARM2SID
+        BNE MSSEL_START
+MSSEL_ARMSID_OTHER:
+        LDA #PLAYTYPE_SID4      ; no table measured for its other settings
+        BNE MSSEL_START
+MSSEL_SID:
         CMP #2
         BCC MSSEL_START
         LDA #PLAYTYPE_SID8_6581
@@ -666,9 +786,9 @@ MSSEL_START:
         STA $FB
         LDA #>STR_FOUND
         STA $FC
-        LDA #<($0400 + 12*40 + 4)
+        LDA #<($0400 + 14*40 + 4)
         STA $FD
-        LDA #>($0400 + 12*40 + 4)
+        LDA #>($0400 + 14*40 + 4)
         STA $FE
         JSR PrintStringAt
 
@@ -786,12 +906,25 @@ MEDIAPATH_BUF:  .fill 256, 0
 EXITKEY_WORK:   .fill 3, 0
 
 SID_MODEL:      .byte 2         ; DETECT_SID: 0 = 6581, 1 = 8580, 2 = unknown
+SID_ARMSID:     .byte 0         ; DETECT_ARMSID: $80 on an ARMSID or ARM2SID
 
 .include "MahoneyTables.s"
 
 .align $100
 D418_TABLE: .fill 256, 0        ; the SID modes' sample -> $D418 table
 INFOBUF = D418_TABLE            ; PROT_GetInfoForFile takes a whole page; size at +28
+
+.include "Arm2SidTable.s"
+.if * - TABLE_ARM2SID != 256
+.error "ARM2SID requires a full 256-byte table"
+.endif
+
+STR_SID8_6581:  .text "SID 8-BIT 6581"
+                .byte 0
+STR_SID8_8580:  .text "SID 8-BIT 8580"
+                .byte 0
+STR_ARM2SID:    .text "SID 8-BIT ARM2SID"
+                .byte 0
 
 .include "../../Loader/CartLibStream.s"
 

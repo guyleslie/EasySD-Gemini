@@ -130,6 +130,11 @@ export class C64 {
     // (reSID wave.h). Nothing else of the SID is modelled.
     this.sidModel = '6581';
     this.osc3Start = null;
+    // An ARMSID or ARM2SID answers "no" ($4E $4F) at $D41B/$D41C while its
+    // configuration interface is open: "dis" written to $D41F, $D41E, $D41D,
+    // closed again by $00 at $D41D (nobomi.cz asid_t212.c).
+    this.armsid = false;
+    this.armsidOpen = false;
     this.portB = [];        // [cycle, value] for every CIA2 port B write
     this.reset();
   }
@@ -222,6 +227,8 @@ export class C64 {
         default: return this.io[addr & 63];
       }
     }
+    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1b) return 0x4e;
+    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1c) return 0x4f;
     if (addr < 0xd800 && (addr & 31) === 0x1b) return this.osc3();
     if (addr >= 0xdc00 && addr < 0xde00) {
       const base = addr & 0xff00, reg = addr & 15, cia = base === 0xdc00 ? this.cia1 : this.cia2;
@@ -271,6 +278,9 @@ export class C64 {
       if ((addr & 31) === 0x12) this.osc3Start = value & 8 ? null
         : this.io[0x412] & 8 ? this.cycle : this.osc3Start;
       this.io[0x400 | (addr & 31)] = value;
+      if ((addr & 31) === 0x1d) {
+        this.armsidOpen = this.armsid && value === 0x53 && this.io[0x41e] === 0x49 && this.io[0x41f] === 0x44;
+      }
       return;
     }
     if (addr >= 0xdc00 && addr < 0xde00) {

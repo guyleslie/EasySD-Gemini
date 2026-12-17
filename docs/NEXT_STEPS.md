@@ -309,8 +309,11 @@ opens the menu in the folder of the launch, as a short SEL does.
   protocol library (1.1 KB instead of 196 B), so the firmware reads it from
   the card during the burst instead of a 206-byte RAM buffer, and listens
   for its session after the launch.
-- WAV: the main loop stays a JMP to itself, so every sample IRQ still
-  starts 0-2 cycles after the timer (DAC periods 88-91 cycles, as before).
+- WAV: a normal SID interrupt takes 66 cycles including entry and RTI.
+  The remaining 24 cycles fit eight iterations of the three-cycle JMP.
+  The high count lives in X, Y indexes the SID table and the handler saves
+  A at `$8E`. The no-key poll and counter rollover paths keep successive
+  SID writes exactly 90 cycles apart in the PAL model.
   The player takes the sample count from the file size
   (`PROT_GetInfoForFile`) and the IRQ counts it down (8 cycles of its 90).
   Every 256 samples (23 ms) it points the JMP at the key check, after the
@@ -336,17 +339,18 @@ and during a CVD; a WAV and a CVD played to the end; SEL still works.
 
 ---
 
-## 2g. 8-bit WAV on a plain SID — PC tests pass, verify on hardware
+## 2g. 8-bit WAV on a SID — measured on the ARM2SID, ARMSID detection PC-tested
 
 The SID mode wrote the sample's upper nibble to the master volume: 16
 levels, ~16 dB SINAD on a sine, heard as constant fizzing. The new default
 mode, SID 8-BIT, uses Pex 'Mahoney' Tufvesson's technique from Musik
 Run/Stop (2014): every voice held at its pulse level by the test bit, the
 filter wide open with voices 1 and 2 through it. The filter's gain is close
-to -1 but not quite, so one `$D418` byte (filter modes, voice 3 off,
-volume) selects from about 250 output levels. His measured tables
+to -1 but not quite, so one `$D418` byte controls filter modes, voice 3 off
+and volume together. His measured tables
 (`EasySD/Plugins/WavPlayer/MahoneyTables.s`, from his public measurement
-package, free to use) map each sample to that byte.
+package, free to use) map each sample to that byte. The 8580 table maps
+the 256 input codes to 88 distinct register values.
 
 - The IRQ handler is the 4-bit one: `D418_TABLE[sample]` to `$D418`, a
   page-aligned table, so the cost and the 90-cycle timing do not change.
@@ -370,25 +374,58 @@ package, free to use) map each sample to that byte.
   set to, hence the switch; its firmware 2.11 notes less distortion in
   Musik Run/Stop. Whether its filter emulation follows Mahoney's tables is
   unknown. FPGA SIDs (UltiSID) are known to answer 6581 in 8580 mode.
-- Mode selector: SID 8-BIT 6581, SID 8-BIT 8580, SID 4-BIT, DIGIMAX; UP and
-  DOWN wrap. The cursor starts on the detected model's 8-bit line (the 6581
-  one if unknown), and `DETECTED SID: 6581`, `8580` or `UNKNOWN` is shown
-  below, so a misjudged or emulated SID can still get the other table.
-- Converter: `wavtoeasysd.py --mode sid8` processes as `--mode sid` (80 Hz
-  high-pass, compression, the loudest 0.5 % clipped, fades) at 256 levels.
-  Such a file also suits DigiMax.
+- **Measured on the ARM2SID** (8580 emulation, software Digifix 0%,
+  2026-12-17) with `Tools/sidrec`: `make_test.py` builds `SIDMERES.WAV`
+  (sync markers, every input byte as a 342 Hz step against byte 128,
+  sines, two seconds of silence, music excerpts in several converter
+  variants); the C64 played it and a Komplete Audio 6 line input recorded
+  it. `analyze.py` aligns the recording to the C64's sample clock and
+  measures each byte's output level, THD+N, the idle noise and the music
+  SINAD (coherence-based, 60 Hz-4 kHz). The analysis matched simulated
+  recordings within 0.5 dB.
+  - Mahoney's 8580 table does not fit the ARM2SID: its output follows the
+    volume nibble almost linearly and inverted, the filter bits only shift
+    it a little, so the table scrambles the levels. `FOREVER SID.WAV` came
+    out at 1.4 dB SINAD ("almost unlistenable").
+  - `make_table.py` sorts the 88 measured `$D418` values by level and maps
+    256 even steps onto the nearest: 78 values used, rms 2.5 LSB off a
+    straight line (`Arm2SidTable.s`, mode SID 8-BIT ARM2SID).
+  - FOREVER excerpts, SINAD: SID 8-BIT ARM2SID 27.9 dB, SID 4-BIT 22.5 dB,
+    SID 8-BIT 8580 1.4 dB. 1 kHz sine THD+N 3.3 % against 4-bit's 5.5 %,
+    idle noise -81 against -68 dBFS. Converter variants with an 82 %
+    limiter (24.1 dB) or no compression (20.6 dB) did worse than
+    `--mode sid8` and were dropped, with the 8580 SMOOTH and CAL modes.
+  - Neither recording skipped a byte. An earlier 1083-byte jump happened
+    while two captures ran at once on the PC.
+- `DETECT_ARMSID` asks the chip through its configuration interface, as
+  the maker's tester (nobomi.cz `asid_t212.c`) and SIDDetector-II do:
+  "dis" in PETSCII to `$D41F`/`$D41E`/`$D41D`, the chip answers "no" at
+  `$D41B`/`$D41C`, `$00` to `$D41D` closes it. On an ARMSID set to 8580 the
+  selector starts on SID 8-BIT ARM2SID, on one set otherwise on SID 4-BIT
+  (nothing measured for it), and shows `DETECTED SID: ARMSID 8580`. Only
+  the ARM2SID's 8580 emulation was measured; the maker says the ARMSID's
+  SID emulation is the same.
+- The selector: SID 8-BIT 6581, SID 8-BIT 8580, SID 8-BIT ARM2SID,
+  SID 4-BIT, DIGIMAX. UP and DOWN wrap; every line stays selectable.
+- `python Tools/wavtoeasysd.py input.wav OUT.WAV --mode sid8` processes as
+  `--mode sid` (80 Hz high-pass, compression, the loudest 0.5 % clipped,
+  fades) at 256 levels. This also suits DigiMax.
 
-Harness: the C64 model returns OSC3 for this test, the 8580 a cycle later.
-`wav` runs an 8580: the detected line, the cursor, the SID setup registers
-and all 3000 `$D418` values from the 8580 table; `return-dir` checks 500
-values from the 6581 table, then picks the 8580 line by hand on a 6581 and
-checks 100 values from that table; `path-limits` plays SID 4-BIT;
-`wav-digimax` reaches DIGIMAX with UP.
+Harness: the C64 model returns OSC3 for the model test, the 8580 a cycle
+later, and an ARMSID's "no" when the test turns it on. `wav` checks the
+detected 8580, the five selector lines, the SID setup and all 68,536
+`$D418` values at 90-cycle intervals across a 16-bit rollover, with 511
+extra SPI wait bytes before each SD read. `return-dir` checks 500 values
+from the 6581 table, 100 from the 8580 table picked by hand on a 6581, and
+100 from the ARM2SID table on an ARMSID set to 8580, left with RETURN.
+`path-limits` plays SID 4-BIT; `wav-digimax` reaches DIGIMAX with UP.
+`wav.test.js` runs the IRQ alone for every SID mode's table, the sample
+count, the mute and the exit keys.
 
-Hardware acceptance: the detected model matches the chip (or, on an ARMSID,
-its setting); `BAU SID.WAV` and `FOREVER SID.WAV` (made with `--mode sid8`)
-sound clearly cleaner than in SID 4-BIT on the detected line; no clicks or
-level jumps in quiet passages. On an ARMSID try both 8-bit lines.
+Hardware acceptance: on the ARM2SID the selector shows
+`DETECTED SID: ARMSID 8580` with the cursor on SID 8-BIT ARM2SID, and
+`FOREVER SID.WAV` sounds as clean as in the recording. On real 6581 and
+8580 chips Mahoney's tables are still untested here.
 
 ---
 
