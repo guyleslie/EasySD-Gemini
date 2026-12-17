@@ -55,16 +55,12 @@ BORDER			= $D020
 	STA $30
 	STA LOAD_START_HI
 		
-; Restore nmi vector
+; Restore nmi vector. The loader's RESTOR set IRQ_LO/HI, and it never
+; changes them.
 	LDA #<DEFAULT_NMI_HANDLER
 	STA NMI_LO
 	LDA #>DEFAULT_NMI_HANDLER
 	STA NMI_HI	
-	
-	LDA #<DEFAULT_IRQ_HANDLER
-	STA IRQ_LO
-	LDA #>DEFAULT_IRQ_HANDLER
-	STA IRQ_HI	
 	
 ;	Execute loaded program	
 	LDA #$37					;Restore default memory layout
@@ -82,16 +78,9 @@ BORDER			= $D020
 LAUNCH
 	LDA #0
 	STA BORDER
-	JSR SHOULD_RUN_BASIC
-	BCS MACHINELANG
 
-	JSR $A533 ; Relink BASIC line chain, matching the ROM LOAD finalization
-	JSR $A659 ;"CLR" 	
-	JMP $A7AE ;"RUN" 
-
-; Decide whether the loaded PRG should be started with BASIC RUN.
-;   C = 0 => RUN the BASIC program at $0801
-;   C = 1 => JMP (DATA_LOW) to the load address
+; Decide whether the loaded PRG should be started with BASIC RUN
+; (LAUNCH_BASIC) or by a JMP (DATA_LOW) to the load address (MACHINELANG).
 ;
 ; Two cases qualify as BASIC:
 ;   1) Standard BASIC PRG  : load address == $0801
@@ -102,34 +91,31 @@ LAUNCH
 ; NOTE: the whole stub must fit in the cassette buffer ($033C-$03FB, 192 bytes).
 ; Anything beyond that overflows into screen RAM at $0400 and shows up as
 ; visible garbage on the menu screen just before the PRG launches.
-SHOULD_RUN_BASIC
 	LDA DATA_HIGH
 	CMP #$08
 	BNE CHECK_HYBRID
 	LDA DATA_LOW
 	CMP #$01
 	BEQ LAUNCH_BASIC
-	BCC CHECK_HYBRID
-LAUNCH_MACHINE
-	SEC
-	RTS
+	BCS MACHINELANG				; $0802-$08FF; $0800 checks for a hybrid
 
 CHECK_HYBRID
-	BCS LAUNCH_MACHINE			; load address > $08xx => not BASIC
+	BCS MACHINELANG				; load address > $08xx => not BASIC
 	LDA ACTUAL_END_HIGH
 	CMP #$08
-	BCC LAUNCH_MACHINE
+	BCC MACHINELANG
 	BNE CHECK_SYS_TOKEN
 	LDA ACTUAL_END_LOW
 	CMP #$09
-	BCC LAUNCH_MACHINE
+	BCC MACHINELANG
 CHECK_SYS_TOKEN
 	LDA $0805
 	CMP #$9E
-	BNE LAUNCH_MACHINE
+	BNE MACHINELANG
 LAUNCH_BASIC
-	CLC
-	RTS
+	JSR $A533 ; Relink BASIC line chain, matching the ROM LOAD finalization
+	JSR $A659 ;"CLR" 	
+	JMP $A7AE ;"RUN" 
 
 MACHINELANG
 	LDX DATA_HIGH
@@ -192,6 +178,19 @@ ULTIMAX_CART
 	SEI
 	LDA #$35
 	STA $01
+	; In Ultimax mode the VIC reads $3000-$3FFF of its bank from ROMH
+	; $F000-$FFFF: the MAX games keep their sprites and characters there.
+	; Out of Ultimax mode it reads RAM, so copy them for VIC bank 0, the
+	; one IOINIT selects. The source page wraps to 0 after $FF.
+	LDY #0
+ULTIMAX_VIC
+	LDA $F000, Y
+	STA $3000, Y
+	INY
+	BNE ULTIMAX_VIC
+	INC ULTIMAX_VIC + 5			; destination page
+	INC ULTIMAX_VIC + 2			; source page, last: Z after $FF
+	BNE ULTIMAX_VIC
 	JMP ($FFFC)					; reset vector stored in RAM by the received ROM data
 
 	.cerror * > $03FC, "Loader stub exceeds cassette buffer"

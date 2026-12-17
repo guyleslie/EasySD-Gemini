@@ -234,6 +234,18 @@ line error; a single-chip Ultimax CRT, if one is at hand. AVENGER.CRT, filed
 in `GEMINI.md` as needing the real Ultimax map, ran with I/O hidden by `$34`:
 worth a retest.
 
+**MAX games showed noise for their sprites (found on hardware 2026-12-17).**
+In Ultimax mode the VIC reads `$3000-$3FFF` of its bank from ROMH
+`$F000-$FFFF`, where the MAX games (Avenger, Clowns, Jupiter Lander, Kickman,
+Sea Wolf and the other single-chip Ultimax CRTs on the card) keep their
+sprites and characters. Run from RAM, the VIC read whatever RAM held there.
+The launcher now copies `$F000-$FFFF` to `$3000-$3FFF` (VIC bank 0) before
+`JMP ($FFFC)`; the stub stays at 192 bytes because the IRQ vector restore,
+already done by the loader's RESTOR, and the `SHOULD_RUN_BASIC` subroutine
+call are gone. The harness `prg-types` Ultimax CRT checks the copy, and the
+check fails with the old launcher. The stub is in the firmware: it needs an
+ISP flash. Acceptance: Jupiter Lander, Kickman, Clowns show their sprites.
+
 ---
 
 ## 2d. CVD at 15 pictures per second — DONE, works on hardware (2026-12-16)

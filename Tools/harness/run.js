@@ -66,6 +66,14 @@ function cartridge(size = 8192, load = 0x8000) {
   return crt;
 }
 
+// A 4 KB Ultimax cartridge with a pattern between its code and its
+// vectors, as the sprites and characters a MAX game keeps in ROMH.
+function ultimaxGame() {
+  const crt = cartridge(4096, 0xf000);
+  for (let i = 16; i < 4096 - 6; i++) crt[80 + i] = (i * 37 + 11) & 255;
+  return crt;
+}
+
 // A PRG: the two-byte load address, then the parts.
 function prg(load, ...parts) {
   return Buffer.concat([Buffer.from([load & 255, load >> 8]), ...parts.map(part => Buffer.from(part))]);
@@ -230,7 +238,7 @@ function simulate(scenario, power, expectLoader = false) {
       { name: 'BASIC.PRG', bytes: prg(0x801, BASIC_PROGRAM) },
       { name: 'BIG.PRG', bytes: prg(0x1000, BIG) },
       { name: 'HYBRID.PRG', bytes: prg(0x700, HYBRID) },
-      { name: 'ULTIMAX.CRT', bytes: cartridge(4096, 0xf000) },
+      { name: 'ULTIMAX.CRT', bytes: ultimaxGame() },
     ];
   }
   const media = MEDIA[scenario];
@@ -985,7 +993,11 @@ function simulate(scenario, power, expectLoader = false) {
       launch('ULTIMAX.CRT', () => at(0xf00a), () => {
         assert.equal(ram[0xc100], 0xc3);
         assert.equal(board.c64.io[0x20], 7, 'Ultimax code cannot reach I/O');
-        return 'runs from RAM at $f000 with I/O';
+        // The VIC reads ROMH $F000-$FFFF at $3000 only in Ultimax mode.
+        const rom = files.find(file => file.name === 'ULTIMAX.CRT').bytes.subarray(80);
+        const at3000 = rom.findIndex((byte, i) => byte !== ram[0x3000 + i]);
+        assert.equal(at3000, -1, 'VIC copy differs at $' + (0x3000 + at3000).toString(16));
+        return 'runs from RAM at $f000 with I/O, its VIC data at $3000';
       });
       return board.nmi;
     }
