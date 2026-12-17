@@ -434,11 +434,14 @@ function simulate(scenario, power, expectLoader = false) {
     const setup = option('setup-ns', 100000);
     const video = mode.startsWith('cvd');
     const timing = board.stream = video ? new VideoTiming(bytes, setup) : new StreamTiming(mode, bytes, setup);
+    // Two back-to-back delayed reads at a FAT boundary used to overrun
+    // the 64-byte WAV half before the next audio sector became available.
     // cvd: up to ~2 ms a read, the most at which 15 pictures a second last
     // (every data sector here costs a FAT sector read too). cvd-slow: a card
     // too slow for that, so the player gets BUSY and falls behind.
     card.waitBytes = read => {
-      const n = wait ?? (mode === 'cvd-slow' ? [0, 31, 511, 1023][(read - initial - 1) % 4] :
+      const n = wait ?? (mode === 'sid' ? 511 :
+        mode === 'cvd-slow' ? [0, 31, 511, 1023][(read - initial - 1) % 4] :
         mode === 'cvd' ? [0, 31, 63, 127][(read - initial - 1) % 4] : before(read));
       board.log('SD read at stream byte ' + timing.count + ', wait bytes=' + n);
       return n;

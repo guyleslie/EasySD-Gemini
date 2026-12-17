@@ -85,14 +85,13 @@
 //
 // IO2 streaming, video streaming, and command argument parsing are mutually
 // exclusive at runtime. Their backing buffers are overlaid in a single union
-// in CartApi.cpp (sharedBuf) so only max(128, 400, 130) = 400 bytes of SRAM
-// are consumed instead of 128+400+130 = 658 bytes.
+// in CartApi.cpp (sharedBuf). Both streams use the same 400 bytes.
 //
 // Treat roughly 350 B free SRAM as the practical warning floor.
 // ============================================================================
 #define WRITE_BUFFER_SIZE       32
 #define MAX_ARGUMENTS_LENGTH   128
-#define DOUBLE_BUFFER_SIZE      64
+#define DOUBLE_BUFFER_SIZE      200  // bytes per WAV half, ~18.27 ms at 10947 Hz
 #define NON_INTERRUPTED_BUFFER_SIZE 400
 // The video stream sends the file in chunks from the two halves of the
 // 400-byte buffer. VIDEO_READY and VIDEO_BUSY go out before every chunk and

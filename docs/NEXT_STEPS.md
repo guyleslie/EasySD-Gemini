@@ -1,17 +1,17 @@
 # Next Steps
 
-Working plan, last updated 2026-12-16. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-17. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-16)
+## Status snapshot (measured 2026-12-17)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27692 / 32768 B (84%, 5076 B free) | 1470 / 2048 B (578 B free) |
-| debug | 30738 / 32768 B (93%, 2030 B free) | 1474 / 2048 B (574 B free) |
+| release | 27656 / 32768 B (84%, 5112 B free) | 1470 / 2048 B (578 B free) |
+| debug | 30702 / 32768 B (93%, 2066 B free) | 1474 / 2048 B (574 B free) |
 
 Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
 launcher is embedded in the Nano image. The EPROM code has not changed.
@@ -161,15 +161,17 @@ another ~60. Two changes, each needed:
   PIND/PINC toggle masks in GPIOR1/GPIOR2; the page changes 7-9 cycles into
   the vector. One vector serves both uses of `/IO2`, GPIOR0 bit 0 selects.
   The harness timestamps both writes even when the value repeats.
-- **WavPlayer reads later.** The register save and the CIA acknowledge moved
-  between the strobe and the ROML read: 15 cycles in SID mode, 10 in DigiMax
-  mode, with no cycles added to the handler.
+- **WavPlayer reads later.** The SID handler leaves 15 cycles between the
+  strobe and the ROML read, including the CIA acknowledge. DigiMax leaves 10.
+- **WAV buffering.** The Nano alternates two 200-byte halves of the existing
+  400-byte video buffer. Each half lasts 18.27 ms at 10947 Hz, up from
+  5.85 ms with 64 bytes. The buffer can still underrun on a long SD stall.
 
 Run `python Tools/build.py harness --scenario timing --trace` for the
 power-on, SID, DigiMax and CVD tests. The model includes four AVR cycles
 for interrupt entry, D3 input synchronization and the older CIA's delayed
-IRQ. It checks every ROML byte and DAC write from the first sample through
-500 bytes of padding. The minimum margin is measured at the start of the
+IRQ. It checks every ROML byte and DAC write for the full SID clip and
+the first 500 DigiMax samples. The minimum margin is measured at the start of the
 ROML cycle with a further 250 ns reserved by default. This is a PC estimate.
 
 The timer now starts after display DMA has stopped. With the previous order

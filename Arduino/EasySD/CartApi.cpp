@@ -15,7 +15,7 @@ extern CartInterface cartInterface;
 
 // Shared SRAM overlay — IO2 streaming, video streaming, and command argument
 // parsing are mutually exclusive at runtime.  Their buffers live in one union
-// so only max(128, 400, 130) = 400 bytes are consumed instead of 658.
+// so the two 200-byte WAV halves occupy the same space as the video buffer.
 // Safety: every Handle*() copies Arguments to locals BEFORE touching the stream
 // buffers, so the overlap never causes data loss.
 static constexpr uint8_t PAGE_ROWS = 21;
@@ -29,6 +29,8 @@ static union {
   uint8_t ni[NON_INTERRUPTED_BUFFER_SIZE];
   uint8_t args[MAX_ARGUMENTS_LENGTH + 2];
 } sharedBuf;
+static_assert(sizeof(sharedBuf) == NON_INTERRUPTED_BUFFER_SIZE, "shared SRAM budget exceeded");
+static_assert(DOUBLE_BUFFER_SIZE <= UINT8_MAX, "WAV half must fit the interrupt index");
 volatile static uint8_t streamBufferIndex;
 volatile static unsigned long lastStreamRequestTime = 0;
 static const char kMemStatusPrefix[] PROGMEM = "   MCU SRAM:";

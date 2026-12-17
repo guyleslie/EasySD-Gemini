@@ -168,7 +168,7 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27692 B in release and 30738 B in debug out of 32768 B.
+- Flash usage is 27656 B in release and 30702 B in debug out of 32768 B.
 - Static SRAM usage is 1470 B in release and 1474 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
