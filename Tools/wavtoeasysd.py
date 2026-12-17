@@ -205,7 +205,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description='Convert audio to WavPlayer-compatible 8-bit PCM WAV for EasySD.',
     )
-    parser.add_argument('input',  help='Input audio file (mp3, wav, flac, ogg, …)')
+    parser.add_argument('input',  help='Input audio file (mp3, wav, flac, ogg, ...)')
     parser.add_argument('output', help='Output .wav file')
     parser.add_argument(
         '--mode', choices=['sid8', 'sid'], default=None,
@@ -234,14 +234,14 @@ def main() -> None:
         print(
             f"Converting '{args.input}' -> '{args.output}'  "
             f"[SID {bits}-bit: HP filter + {'TPDF dither + ' if args.dither else ''}fade, "
-            f"{sample_rate} Hz mono] …"
+            f"{sample_rate} Hz mono] ..."
         )
         pcm_data = convert_sid_optimized(args.input, sample_rate, args.dither, bits)
         channels = 1
     else:
         print(
             f"Converting '{args.input}' -> '{args.output}'  "
-            f"[8-bit unsigned PCM mono, {sample_rate} Hz] …"
+            f"[8-bit unsigned PCM mono, {sample_rate} Hz] ..."
         )
         pcm_data = convert_with_ffmpeg(args.input, sample_rate, channels=1)
         channels = 1
@@ -254,7 +254,7 @@ def main() -> None:
 
     size_kb = (len(header) + len(pcm_data)) / 1024
     duration_s = len(pcm_data) / sample_rate
-    print(f"Done. {size_kb:.1f} KB, {duration_s:.1f} s  →  {args.output}")
+    print(f"Done. {size_kb:.1f} KB, {duration_s:.1f} s  ->  {args.output}")
 
 
 if __name__ == '__main__':
