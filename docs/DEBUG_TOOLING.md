@@ -64,6 +64,34 @@ Nano USB-serial chip is powered from the board rail, so the PC port enumerates
 only while the C64 is on — the monitor has to be restarted after every power
 cycle. The external adapter stays enumerated, so it is preferred.
 
+### 1.3 What the log says about refusals, launches and streams (NOW)
+
+```
+6010 [ERR ][SYS] refused BADROM.CRT
+6018 [ERR ][SYS] reply error $14
+5828 [ERR ][SD] Launch read err=19 data=4
+13588 [INFO][SYS] WAV end: C64 stopped
+13595 [INFO][SYS] card late=0 slowest=10 ms
+```
+
+- `reply error $xx` is the code every refused command sends to the C64, in hex,
+  as listed at the top of `Arduino/EasySD/CartApi.h`. The ones a launch meets:
+  $02 not found, $03 cannot be opened, $11 damaged or not loadable, $12 plugin
+  missing, $13 plugin damaged, $14 CRT type not supported, $15 path too long.
+- `Launch read err= data=`: the card failed during a launch; SdFat's error code
+  and data in hex, the same pair the error screen shows.
+- `WAV end:` / `CVD end:` gives the reason: `C64 stopped` (the player's normal
+  exit, or a C64 that hangs), `SEL` or `C64 reset`.
+- `late` counts the 200-byte buffer halves the card delivered late, `slowest` is
+  the longest refill of one half. The log is silent while a stream runs.
+  - WAV: a half lasts 18 ms. Late means the interrupt had already started on the
+    half, so old samples may have been heard. Anything but 0 is worth chasing.
+  - CVD: late means the player read BUSY and had to wait. It catches up as long
+    as the picture rate holds: the harness holds 15 fps with 12 late halves of
+    113. A stutter shows as many late halves together with a high `slowest`.
+- `Stream read err= data=` appears only if a read failed: the rest of the stream
+  was silence (WAV) or zeros (CVD).
+
 ---
 
 ## 2. Hardware isolation (PLAN — future PCB revision, not now)

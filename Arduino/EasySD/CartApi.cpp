@@ -168,6 +168,9 @@ static inline void FlushSerialBeforeProtocolResponse() {
 
 // Out of line: ~80 call sites; inlined, each one carried its own copy.
 __attribute__((noinline)) static void HandleResponse(unsigned char response, uint16_t waitAfterResponse) {
+  // Before the code goes out: the C64 waits on page 0 and how long the code is
+  // held does not change. The codes are listed in CartApi.h.
+  if (response < SUCCESSFUL) LOGEV(SYS, "reply error $%x", response);
   FlushSerialBeforeProtocolResponse();
 
   // Two leading SetPage(0) writes ensure the C64 sees a definite low→non-zero
@@ -1196,6 +1199,7 @@ void CartApi::HandleInvokeWithIndex() {
   // refusal the menu stays up and the next launch by index needs it.
   const uint8_t refusal = CheckLaunchable(workingFile, selectedType);
   if (refusal != SUCCESSFUL) {
+    LOGEV(SYS, "refused %s", selectedName);
     workingFile.close();
     HandleResponse(refusal, 0);
     return;
@@ -1235,6 +1239,36 @@ void __vector_io2_stream(void) {
 }
 
 
+
+// What the card did during a WAV or video stream. A polled UART line takes
+// longer than a buffer half lasts, so the numbers are collected while the
+// stream runs and logged when it is over. STREAM_LOG() drops the code from
+// every other build.
+#if LOG_ENABLE_STREAM
+#define STREAM_LOG(...) __VA_ARGS__
+static uint16_t s_refillStartMs, s_refillMaxMs, s_refillLate;
+
+static uint16_t RefillMs() { return (uint16_t)millis() - s_refillStartMs; }
+
+static void RefillDone(bool late) {
+  const uint16_t ms = RefillMs();
+  if (ms > s_refillMaxMs) s_refillMaxMs = ms;
+  if (late) s_refillLate++;
+}
+
+// Call with the cartridge hidden and before listening again. The players open
+// their next session ~100 ms after the stream timeout; these lines take ~20 ms.
+static void LogStreamEnd(const char* nameP, uint8_t fileError) {
+  const char* whyP = PSTR("C64 stopped");
+  if (cartInterface.ExternalResetActive()) whyP = PSTR("C64 reset");
+  else if (!selRead()) whyP = PSTR("SEL");
+  LOGIV(SYS, "%S end: %S", nameP, whyP);
+  LOGIV(SYS, "card late=%u slowest=%u ms", s_refillLate, s_refillMaxMs);
+  if (fileError) LOGEV(SD, "Stream read err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
+}
+#else
+#define STREAM_LOG(...)
+#endif
 
 // True when the C64 has not read a stream byte for STREAM_TIMEOUT_MS. Take
 // the ISR's timestamp first, atomically, and only then millis(): the other way
@@ -1279,6 +1313,12 @@ void CartApi::HandleStream() {
       streamBufferIndex = 1;             // the first edge sends buffer[0]
       lastStreamRequestTime = millis();  // Initialize timeout timer
 
+      // Late: the interrupt had already started on the half again when its new
+      // bytes were complete, so old samples may have been heard. After two
+      // halves it is back in the other one, and only the time tells.
+      STREAM_LOG(s_refillMaxMs = s_refillLate = 0;
+                 const uint8_t twoHalvesMs = 2 * DOUBLE_BUFFER_SIZE * 1000UL / 10947;)
+
       // EXROM LOW: cartridge ROML chip (AT28C64B / M27C64A) becomes visible to
       // C64 at $8000-$9FFF. Required so the C64's CIA1 ISR can read
       // CARTRIDGE_BANK_VALUE from the chip during streaming.
@@ -1290,14 +1330,19 @@ void CartApi::HandleStream() {
         while(usedBuffer == 0) {
           if (StreamStop()) goto out;
         }
+        STREAM_LOG(s_refillStartMs = millis();)
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream1, DOUBLE_BUFFER_SIZE, padValue);
+        STREAM_LOG(RefillDone(usedBuffer == 0 || RefillMs() > twoHalvesMs);)
         while(usedBuffer == 1) {
           if (StreamStop()) goto out;
         }
+        STREAM_LOG(s_refillStartMs = millis();)
         ReadAndPadBuffer(workingFile, sharedBuf.io2.stream2, DOUBLE_BUFFER_SIZE, padValue);
+        STREAM_LOG(RefillDone(usedBuffer == 1 || RefillMs() > twoHalvesMs);)
       }
 out:
       cartInterface.DisableCartridge(); // EXROM HIGH: clean state before returning to command mode
+      STREAM_LOG(LogStreamEnd(PSTR("WAV"), workingFile.getError());)
       cartInterface.StartListening();
   }
 }
@@ -1400,7 +1445,6 @@ void CartApi::HandleVideoStream() {
     HandleResponse(FILE_IS_NOT_OPENED, 0);
     return;
   }
-  LOG_VIDEO_START();
   cartInterface.SoftEndListening();
   ReadAndPadBuffer(workingFile, VideoHalf(0), VIDEO_CHUNK, 0);
   ReadAndPadBuffer(workingFile, VideoHalf(1), VIDEO_CHUNK, 0);
@@ -1414,14 +1458,19 @@ void CartApi::HandleVideoStream() {
   // line is lost; the C64 then reads SUCCESSFUL instead of READY and asks again.
   cartInterface.StartStream(VIDEO_READY, true);
 
+  STREAM_LOG(s_refillMaxMs = s_refillLate = 0;)
   uint8_t seen = vsEdges;
   unsigned long active = millis();
   for (;;) {
     if (!vsFull[fill]) {
+      STREAM_LOG(s_refillStartMs = millis();)
       ReadAndPadBuffer(workingFile, VideoHalf(fill), VIDEO_CHUNK, 0);
+      // Late: the C64 has finished the other half and is being told BUSY.
+      STREAM_LOG(const bool late = *(volatile uint8_t*)&vsQueued == VS_BUSY;)
       asm volatile("" ::: "memory");  // the bytes are in SRAM before the flag
       vsFull[fill] = 1;
       fill ^= 1;
+      STREAM_LOG(RefillDone(late);)
     }
     const uint8_t edges = vsEdges;
     if (edges != seen) {
@@ -1433,7 +1482,7 @@ void CartApi::HandleVideoStream() {
     if (!selRead() || cartInterface.ExternalResetActive()) break;
   }
   cartInterface.DisableCartridge();  // Always return to BASIC-safe bus state
-  LOG_VIDEO_EXIT();
+  STREAM_LOG(LogStreamEnd(PSTR("CVD"), workingFile.getError());)
   cartInterface.StartListening();
 }
 
@@ -1677,6 +1726,7 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
 void CartApi::AbortLaunch() {
   cartInterface.ResetLow();
   interrupts();
+  LOGEV(SD, "Launch read err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
   workingFile.close();
   TransferBootError(BOOT_ERR_READ);
 }

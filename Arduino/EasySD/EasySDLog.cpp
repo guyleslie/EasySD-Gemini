@@ -141,6 +141,7 @@ void __attribute__((noinline)) easysdLogLineV(uint8_t tag, const char* fmtP,
       case 'd': easysdLogS32((int16_t)v); break;
       case 'x': easysdLogHex(v); break;
       case 's': easysdLogPuts((const char*)(uintptr_t)v); break;
+      case 'S': easysdLogPuts_P((const char*)(uintptr_t)v); break;
       case 'l': easysdLogU32(((uint32_t)a << 16) | v); break;  // a holds the high slot
       default: --fmtP; break;  // not a conversion: print what follows as text
     }

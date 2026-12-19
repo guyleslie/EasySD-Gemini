@@ -170,8 +170,8 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27670 B in release and 30716 B in debug out of 32768 B.
-- Static SRAM usage is 1470 B in release and 1474 B in debug out of 2048 B.
+- Flash usage is 27670 B in release and 31326 B in debug out of 32768 B.
+- Static SRAM usage is 1470 B in release and 1480 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
 
@@ -252,7 +252,7 @@ are already 8.3 (`ELITE.KOA`) round-trip identically.
   ```
 - Debug log format: `<millis> [LEVEL][CATEGORY] message` — e.g. `363 [INFO][DIR] Changed to ROOT`, `7264 [ERR ][DIR] chdir FAIL PLUGINS`
 - Categories: `SYS`, `SD`, `DIR`, `FILE`, `PROTO`, `PRG`, `ERR`
-- A line that needs data uses `LOGIV`/`LOGEV`: `LOGIV(DIR, "RD pg=%u cnt=%u", page, count)`. At most two values, each passed as `uint16_t`; `%s` takes a RAM string, `%l` a 32-bit value wrapped in `LOG_U32()`. Never log inside a `noInterrupts()` burst: polled TX costs ~7 ms per 40-byte line. Never log inside a loop that polls `ReceiveHandler()` for a handshake either: identifier bits are decoded by that polling, so a log line drops them. Once IN_TRANSMISSION, the IO2 ISR assembles bytes into a 31-byte queue and a log line is safe (one byte takes 4 ms or more).
+- A line that needs data uses `LOGIV`/`LOGEV`: `LOGIV(DIR, "RD pg=%u cnt=%u", page, count)`. At most two values, each passed as `uint16_t`; `%s` takes a RAM string, `%S` a PROGMEM one, `%l` a 32-bit value wrapped in `LOG_U32()`. Never log inside a `noInterrupts()` burst: polled TX costs ~7 ms per 40-byte line. Never log inside a loop that polls `ReceiveHandler()` for a handshake either: identifier bits are decoded by that polling, so a log line drops them. Once IN_TRANSMISSION, the IO2 ISR assembles bytes into a 31-byte queue and a log line is safe (one byte takes 4 ms or more).
 - `LOG_ENABLE_PRG` and `LOG_ENABLE_PROTO` are OFF by default
 
 ### Hardware Notes (PCB v3)

@@ -1,26 +1,27 @@
 # Next Steps
 
-Working plan, last updated 2026-12-17. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-18. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-17)
+## Status snapshot (measured 2026-12-18)
 
 | | Flash | RAM |
 |---|---|---|
 | release | 27670 / 32768 B (84%, 5098 B free) | 1470 / 2048 B (578 B free) |
-| debug | 30716 / 32768 B (93%, 2052 B free) | 1474 / 2048 B (574 B free) |
+| debug | 31326 / 32768 B (95%, 1442 B free) | 1480 / 2048 B (568 B free) |
 
-Both builds now fit below 30720 B. Keep using ISP for boot timing. The 188-byte
-launcher is embedded in the Nano image. The EPROM code has not changed.
+The debug build is above the Nano board's 30720 B again: flash it with ISP, as
+always. The 188-byte launcher is embedded in the Nano image. The EPROM code has
+not changed.
 
 ### PC verification of API v2
 
 The [PC harness](../Tools/harness/README.md) runs 31 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 160 B in release and 158 B in debug. The latest
+was 162 B in release and 143 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -56,7 +57,6 @@ Owner: hardware side. Everything below depends on the log being trustworthy.
 
 Commit `1ffc393` replaced HardwareSerial with a polled TX-only UART; step 2
 (below) then put the values into the lines. Neither has run on a real C64 yet.
-This build fits below the space formerly reserved for Optiboot.
 
 ```bash
 deploy-serial-debug.bat
@@ -110,6 +110,15 @@ never showed the name.
   the boot and first-menu sequence.
 - **2.7 FILE category** is on in the debug profile: `open <name>`,
   `open FAIL <name>`, `File closed`.
+
+- **2.8 Refusals and streams (2026-12-18).** `reply error $xx` for every refused
+  command and `refused <name>` for a launch by index; `Launch read err= data=`
+  when the card fails during a launch; `WAV end:` / `CVD end:` with the reason,
+  then `card late= slowest=`. Nothing is logged while a stream runs. 610 B of
+  flash and 6 B of RAM in the debug build; the release build is byte-identical.
+  Meaning of the numbers: `docs/DEBUG_TOOLING.md` section 1.3. The harness
+  checks these lines with `--debug`, the CVD count against the BUSY markers the
+  player read.
 
 Still open: the acceptance run — one SEL, navigate, launch WAV, return cycle on
 real hardware, with a log in which every line carries its data. The PC harness

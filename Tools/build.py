@@ -1044,7 +1044,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         #   DIR=1   directory navigation and paging (page base, watermark)
         #   FILE=1  file open (with name) / open failure / close
         #   LOAD=0  legacy [LOAD] lines, duplicated by the SYS/FILE lines
-        #   VIDEO=0 CVD video stream start and end
+        #   STREAM=1 WAV/CVD stream summary, logged when the stream is over
         #   PRG=0   PRG-loader internal traces
         #   PROTO=0 reserved category, no log calls in code
         #   TS=1    millis() timestamp at the start of every line
@@ -1052,7 +1052,7 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         # See Arduino/EasySD/EasySDLog.h for the full list of LOG_ENABLE_* flags.
         log_flags = (
             "-DLOG_ENABLE_SYS=1 -DLOG_ENABLE_SD=1 -DLOG_ENABLE_DIR=1 "
-            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_VIDEO=0 "
+            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_STREAM=1 "
             "-DLOG_ENABLE_PRG=0 -DLOG_ENABLE_PROTO=0 "
             "-DLOG_ENABLE_TS=1 -DLOG_ENABLE_TRACE=1"
         )

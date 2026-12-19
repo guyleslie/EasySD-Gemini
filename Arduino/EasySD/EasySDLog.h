@@ -21,6 +21,7 @@
  *
  * V-form conversions, consumed left to right from the two value slots:
  *   %u unsigned 16-bit   %d signed 16-bit   %x hex   %s RAM string
+ *   %S PROGMEM string, as in avr-libc
  *   %l unsigned 32-bit built by LOG_U32() (uses both slots)
  * Every value is passed as uint16_t, so a 32-bit value without LOG_U32() is
  * truncated and a %s with a non-pointer prints garbage. There is no type check.
@@ -131,8 +132,8 @@
     #ifndef LOG_ENABLE_ERR
       #define LOG_ENABLE_ERR    1
     #endif
-    #ifndef LOG_ENABLE_VIDEO
-      #define LOG_ENABLE_VIDEO  1  // CVD video stream start and end
+    #ifndef LOG_ENABLE_STREAM
+      #define LOG_ENABLE_STREAM 1  // WAV/CVD stream summary: why it ended, late card reads
     #endif
     #ifndef LOG_ENABLE_TS
       #define LOG_ENABLE_TS     1  // millis() timestamp at the start of each line
@@ -157,8 +158,8 @@
     #define LOG_ENABLE_LOAD   0
     #undef  LOG_ENABLE_ERR
     #define LOG_ENABLE_ERR    1
-    #undef  LOG_ENABLE_VIDEO
-    #define LOG_ENABLE_VIDEO  0
+    #undef  LOG_ENABLE_STREAM
+    #define LOG_ENABLE_STREAM 0
     #undef  LOG_ENABLE_TS
     #define LOG_ENABLE_TS     0
     #undef  LOG_ENABLE_TRACE
@@ -262,18 +263,6 @@
     #define LOG_LOAD_SD_FAIL() ((void)0)
   #endif
 
-  //============================================================================
-  // CVD video stream. Never while the C64 is taking bytes: the polled UART
-  // holds the main loop for ~5 ms per line, longer than a chunk lasts.
-  //============================================================================
-  #if LOG_ENABLE_VIDEO
-    #define LOG_VIDEO_START() do { easysdLogPuts_P(PSTR("[VID ] start")); easysdLogNewline(); } while(0)
-    #define LOG_VIDEO_EXIT() do { easysdLogPuts_P(PSTR("[VID ] end")); easysdLogNewline(); } while(0)
-  #else
-    #define LOG_VIDEO_START() ((void)0)
-    #define LOG_VIDEO_EXIT() ((void)0)
-  #endif
-
 #else
   //----------------------------------------------------------------------------
   // RELEASE BUILD (silent) — zero overhead
@@ -300,8 +289,6 @@
   #define LOG_LOAD_READ_NO_FILE() ((void)0)
   #define LOG_LOAD_INFO_NO_FILE() ((void)0)
   #define LOG_LOAD_SD_FAIL()    ((void)0)
-  #define LOG_VIDEO_START()     ((void)0)
-  #define LOG_VIDEO_EXIT()      ((void)0)
 
 #endif // EASYSD_DEBUG_SERIAL || EASYSD_RELEASE_LOG
 
