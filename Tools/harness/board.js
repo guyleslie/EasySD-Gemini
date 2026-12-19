@@ -77,7 +77,11 @@ export class Board {
     this.adc = new AVRADC(avr, adcConfig);
     this.adc.channelValues[6] = 5;
     const uart = new AVRUSART(avr, usart0Config, AVR_HZ);
-    uart.onLineTransmit = line => this.log(line.trim());
+    this.uart = [];  // the debug firmware's log lines
+    uart.onLineTransmit = line => {
+      this.uart.push(line.trim());
+      this.log(line.trim());
+    };
     const spi = new AVRSPI(avr, spiConfig, AVR_HZ);
     let selected = false;
     spi.onByte = byte => {

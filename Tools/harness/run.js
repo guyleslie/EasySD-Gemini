@@ -667,6 +667,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.ok(board.nmi - nmi < pulses(files[0].bytes) + pulses(errorScreen));
       assert.notEqual(ram[0xc100], 1, 'Partial program executed');
       checkErrorScreen(BOOT_ERRORS['read-error']);
+      logged(0, /Launch read err=[1-9A-F][\dA-F]* data=[\dA-F]+$/);
       card.failSectors.clear();
       checkSelToMenu('SEL after a PRG read error');
       return board.nmi;
@@ -726,6 +727,13 @@ function simulate(scenario, power, expectLoader = false) {
       const row = files.findIndex(file => file.name === media);
       while (ram[sym.CURRENTROW] !== row) keyWait(0x11);
       key(13);
+    }
+    // Debug firmware: the first log line after line `from` that matches.
+    function logged(from, pattern) {
+      if (!board.traces.length) return null;
+      const line = board.uart.slice(from).find(text => pattern.test(text));
+      assert.ok(line, 'No log line ' + pattern + ' in:\n' + board.uart.slice(from).join('\n'));
+      return line.match(pattern);
     }
     // A short SEL from a plugin: TransferMenu() resets the C64 into a fresh
     // menu. Debug firmware: menu start, burst, done, session open.
@@ -812,6 +820,7 @@ function simulate(scenario, power, expectLoader = false) {
         board.run(3000);
         checkBasic();
         if (traces) assert.deepEqual(board.traces.slice(traces), [9], 'TRACE markers after the C64 reset');
+        logged(0, /WAV end: C64 reset$/);
         pass('C64 reset during playback returns to BASIC');
       } else {
         // After the last sample the player stops its timer, waits out the
@@ -819,6 +828,8 @@ function simulate(scenario, power, expectLoader = false) {
         const session = watchSessionAfterStream(ws.PROT_StartTalking);
         checkExitToMenu('End of ' + media);
         session();
+        logged(0, /WAV end: C64 stopped$/);
+        if (logged(0, /card late=0 slowest=\d+ ms$/)) pass('Log: stream end, no late card read');
       }
       return board.nmi;
     }
@@ -827,7 +838,7 @@ function simulate(scenario, power, expectLoader = false) {
       const slow = scenario === 'cvd-slow';
       // The menu lives at the same addresses until the launch reset.
       const plugin = board.resets + 1;
-      let finish, shown, border, opened = true, irqs = 0;
+      let finish, shown, border, late, opened = true, irqs = 0;
       const checkDisplay = watchCvdDisplay(board, video, !slow);
       const fetch = cpu.onFetch;
       cpu.onFetch = pc => {
@@ -838,6 +849,7 @@ function simulate(scenario, power, expectLoader = false) {
         if (pc === cs.STREAM_START) finish ??= startStream(scenario, video);
         if (pc === cs.CVD_DONE && finish) {
           shown = checkDisplay();
+          late = board.stream.busyChunks;
           const timing = finish();
           if (slow) assert.ok(/ [1-9]\d* BUSY/.test(timing), 'No BUSY markers: ' + timing);
           pass(timing);
@@ -858,6 +870,12 @@ function simulate(scenario, power, expectLoader = false) {
       const session = watchSessionAfterStream(cs.PROT_StartTalking);
       checkExitToMenu('End of ' + media);
       session();
+      logged(0, /CVD end: C64 stopped$/);
+      const summary = logged(0, /card late=(\d+) slowest=\d+ ms$/);
+      if (summary) {
+        assert.equal(Number(summary[1]), late, 'Logged late chunks against the BUSY markers read');
+        pass('Log: stream end, ' + late + ' late chunks as the player saw them');
+      }
       return board.nmi;
     }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
@@ -892,9 +910,13 @@ function simulate(scenario, power, expectLoader = false) {
         board.run(100);
         const screen = Buffer.from(ram.subarray(0x400, 0x400 + 960));
         const colour = Buffer.from(board.c64.io.subarray(0x800, 0x800 + 960));
-        const resets = board.resets;
+        const resets = board.resets, lines = board.uart.length;
         keyWait(13, 4000);
         assert.equal(board.resets, resets, file.name + ' launched');
+        // The menu refuses .KOA itself; the firmware logs the code of the rest.
+        const code = { 'CRT TYPE NOT SUPPORTED': '14', [damaged]: '11' }[text] ??
+          { D: '13', M: '12' }[text.match(/^PLUGIN (.)/)?.[1]];
+        if (code) logged(lines, RegExp('reply error \\$' + code + '$'));
         assert.ok(board.c64.io[0x11] & 0x10, 'Display left off after ' + file.name);
         assert.equal(ram[sym.CURRENTROW], row, 'Cursor moved off ' + file.name);
         const status = screenText(ram, 24, 1, true).slice(3, 37).trim();
@@ -1084,6 +1106,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(out.length, 500, 'Playback stopped after ' + out.length + ' samples');
       out.forEach(([, , value], i) => assert.equal(value, dac(sound[i]), 'Sample ' + i));
       selBack('SEL during SOUND.WAV playback');
+      logged(0, /WAV end: SEL$/);
       // The other model's table stays selectable: DOWN to the 8580 line.
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       const dac8580 = sid8(ws, '6581', '8580');

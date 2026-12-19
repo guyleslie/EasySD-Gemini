@@ -104,6 +104,8 @@ export class VideoTiming {
     this.count = 0;           // file bytes read
     this.left = 0;            // data bytes left in the chunk; 0: a marker is next
     this.busy = 0;
+    this.busyChunks = 0;      // chunks the player had to ask for more than once
+    this.waiting = false;
     this.pending = null;
     this.lastStrobe = -Infinity;
     this.minSpacing = Infinity;
@@ -147,9 +149,14 @@ export class VideoTiming {
     this.minSlack = Math.min(this.minSlack, slack);
     this.pending = null;
     if (!this.left) {
-      if (value === CVD_READY) this.left = CVD_CHUNK;
-      else if (value === 0) this.busy++;
-      else this.fail('marker $' + value.toString(16));
+      if (value === CVD_READY) {
+        this.left = CVD_CHUNK;
+        this.waiting = false;
+      } else if (value === 0) {
+        this.busy++;
+        if (!this.waiting) this.busyChunks++;
+        this.waiting = true;
+      } else this.fail('marker $' + value.toString(16));
       return;
     }
     const expected = this.count < this.bytes.length ? this.bytes[this.count] : 0;
