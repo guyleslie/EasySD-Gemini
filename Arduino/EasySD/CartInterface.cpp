@@ -36,14 +36,16 @@ void settleBusChange() {
 
 // C64 -> AVR bit timing. The C64 encodes each bit as the gap between two /IO2
 // accesses; these are the gap widths in microseconds that the decoder accepts.
-// They must match the delays the C64 side emits in SystemMacros.s.
-#define BIT_GAP_MIN_US   350   // shorter: line noise, resynchronise
+// They must match the delays the C64 side emits in PROT_SendBit (CartLib.s).
+#define BIT_GAP_MIN_US   350   // shorter: a file name's pause between bits, or noise; resynchronise
 #define BIT_GAP_ZERO_US  450   // below this: bit value 0
 #define BIT_GAP_ONE_US   700   // above this: bit value 1 (between = invalid)
 #define BIT_GAP_MAX_US  1000   // longer: gap between bytes, resynchronise
 // Polled decoding (before IN_TRANSMISSION) waits this long for the first edge
 // of the next bit. PROT_SendBit leaves ~1830 cycles between bits: 1.85 ms, and
 // up to 2.03 ms with the screen on, when badlines take 43 cycles per 8 lines.
+// Only file names come with a shorter pause (~0.2 ms, PROT_SendFileName), and
+// those are always decoded by the interrupt.
 #define BIT_NEXT_WAIT_US 4000
 
 static void ReceiveInterrupt() {

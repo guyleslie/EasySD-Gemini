@@ -121,6 +121,8 @@ PROT_SetNameZ
 ; Registers Used : A, X, Y
 ;-----------------------------------------
 PROT_SendFileName
+	LDA #BIT_PAUSE_SHORT
+	STA BIT_PAUSE
 	LDA KERNAL_FILENAME_LENGTH
 	JSR PROT_Send	
 	LDX KERNAL_FILENAME_LENGTH
@@ -132,7 +134,9 @@ PROT_SendFileName
 	INY
 	DEX
 	BNE -
-+	RTS
++	LDA #BIT_PAUSE_LONG
+	STA BIT_PAUSE
+	RTS
 
 PROT_ProcessFileCommand	.macro
 	JSR PROT_SendFileName	

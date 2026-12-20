@@ -156,16 +156,20 @@ WasteCertainTime
 	BNE -
 	RTS
 
+; The pause between two bits, 7 cycles per count. The firmware polls for the
+; bits of the handshake and the first command, so those need the long one.
+; Every later byte is decoded by its /IO2 interrupt: PROT_SendFileName turns
+; the pause down for the name, which is most of what a launch sends. Neither
+; pause may look like a bit (350-1000 us, BIT_GAP_* in CartInterface.cpp).
+BIT_PAUSE_LONG	= $FF					; 1.85 ms
+BIT_PAUSE_SHORT	= 22					; ~0.2 ms, below 0.35 ms between bytes too
 WasteTooMuchTime
-	LDX #1						; Inter-bit gap counter (was #15 in ATtiny85 era)
-OUTERWASTE	
-	LDY #$FF
+BIT_PAUSE = * + 1
+	LDY #BIT_PAUSE_LONG
 -	
 	DEY
 	NOP
 	BNE -
-	DEX
-	BNE OUTERWASTE
 	RTS
 	
 
