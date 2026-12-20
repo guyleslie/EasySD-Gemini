@@ -153,7 +153,7 @@ error and `Stream read err=` lines of 2.8.
 
 ---
 
-## 2b. WAV and CVD — fixed in PC tests, verify on hardware
+## 2b. WAV and CVD — DONE, works on hardware (2026-12-20)
 
 The harness now runs both plugins from the menu (`wav`, `wav-digimax`, `cvd`
 scenarios): both CIAs, raster IRQ, VIC badlines, SID and DigiMax output are
@@ -227,8 +227,10 @@ unsupported CRT) that read can be half the code, about 4% of the time: the
 menu then shows `LAUNCH FAILED, ERROR $10`. `PROT_WaitProcessing` now reads an
 error code twice; the firmware holds it for 1 ms.
 
-Hardware acceptance: SOUND.WAV in both modes, SEL back to the menu, the C64
-reset button back to BASIC; a CVD to its end, then SEL to the menu.
+Hardware (2026-12-20, reported by the user): a WAV in SID and DigiMax mode, SEL
+during a plugin back to the menu, a CVD to its end, the C64 switched off and on.
+That restarts the Nano too; a reset of the C64 alone (reset button, freezer)
+during playback is PC-tested only.
 
 ---
 
@@ -350,7 +352,7 @@ returns to the folder, and the PRGs in `PRG` still start as programs.
 
 ---
 
-## 2f. Leaving the plugins with a key — works on hardware (2026-12-20), not every case tried
+## 2f. Leaving the plugins with a key — DONE, works on hardware (2026-12-20)
 
 Pictures, sound and video needed SEL to get back to the menu. Now
 RUN/STOP, SPACE or RETURN does it (`#EXITKEY_INIT`/`#EXITKEY_POLL` in
@@ -392,9 +394,8 @@ Harness: `wav` plays the whole file and returns by itself; `cvd` and
 with RUN/STOP, the sound with SPACE, the WAV mode selector with RUN/STOP and
 the video with RETURN, each back in `/Media Files/Second Level`.
 
-Hardware (2026-12-20): two pictures and a CVD left with a key, a WAV back in the
-menu (by key or at its end, the log cannot tell). Still to try: each of the
-three keys, DigiMax mode, a CVD played to the end, SEL during a plugin.
+Hardware (2026-12-20, reported by the user): each of the three keys, DigiMax
+mode, a CVD played to its end and SEL during a plugin, all back in the menu.
 
 ---
 
@@ -742,8 +743,8 @@ now a fairer place to observe the symptom.
   scratch while `CLAUDE.md` calls it free, and `CartZpMap.inc:15-16` says both.
   Pick one truth. `GEMINI.md` also still carries an older plugin-status
   paragraph.
-- **B6 — WavPlayer rewrite unverified.** The full rewrite in `c4e90db` has not
-  been tested on hardware. Do not start it before step 4, or the symptoms mix.
+- **B6 — WavPlayer rewrite. Done.** The full rewrite in `c4e90db` plays on
+  hardware in SID and DigiMax mode (2026-12-20).
 - **B11 — Koala pictures load slowly.** 2.9 s on the C64 (log, 2026-12-20).
   The picture goes to $2000-$4710 and KOAPLUGIN.PRG to $C000 in one transfer,
   so the Nano sends ~31 KB of zeros between them, ~1.9 s by calculation. A
