@@ -70,9 +70,11 @@ MENU_START
 	TXS
 	JSR PREINIT
 
+	LDA ZP_MENU_TITLE_SHOWN		; the title only once after power-up
+	BNE _title_done
 	JSR DISPLAYPETGRAPHICS
 	DELAYFRAMES 75
-
+_title_done
 	JSR PROT_DisableDisplay
 	JSR LOAD_CUSTOM_CHARSET		; copy custom charset to $3800, then update $D018
 	JSR DISPLAYSCREENGRAPHICS

@@ -872,12 +872,12 @@ static bool IsPluginPrgPath(const char* value) {
 // count, where the pages go, the end address the launcher hands to BASIC and
 // to programs that read LOAD's ($2D, $AE: the address after the last byte),
 // the launch type and the loader's NMI routine.
-static void SendHeader(uint16_t launch, uint16_t start, uint16_t length, uint8_t type) {
+static void SendHeader(uint16_t launch, uint16_t start, uint16_t length, uint8_t type, uint8_t menuTitleShown = 0) {
   const uint16_t end = start + length;
   const uint8_t header[10] = {
     (uint8_t)launch, (uint8_t)(launch >> 8), (uint8_t)((length + 255) >> 8),
     (uint8_t)start, (uint8_t)(start >> 8), (uint8_t)end, (uint8_t)(end >> 8),
-    type, CartInterface::TransferMode, 0,
+    type, CartInterface::TransferMode, menuTitleShown,
   };
   for (uint8_t value : header) cartInterface.TransmitByteSlow(value);
 }
@@ -1694,8 +1694,11 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
 
   delay(300);
 
+  // The menu shows its title picture once after power-up, not on every
+  // return: the header's last byte tells it (ZP_MENU_TITLE_SHOWN).
+  static bool titleShown = false;
   const uint16_t transferLength = length - 2;
-  SendHeader(load, load, transferLength, TYPE_MENU);
+  SendHeader(load, load, transferLength, TYPE_MENU, titleShown);
   cartInterface.ResetIndex();
   SendLoaderStub();
 
@@ -1713,6 +1716,7 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
   }
   TransmitZeroBytes((uint8_t)-transferLength);
   interrupts();
+  if (!bootError) titleShown = true;
 
   delayMicroseconds(30);
   cartInterface.DisableCartridge();

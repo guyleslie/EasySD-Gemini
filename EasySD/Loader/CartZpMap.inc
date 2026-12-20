@@ -38,6 +38,11 @@ ZP_IRQ_API_DATA_LENGTH      = $6B
 ZP_IRQ_API_SEEK_LO         = $69
 ZP_IRQ_API_SEEK_HI        = $6A
 
+; Last byte of the transfer header: not 0 when the menu's title picture has
+; been shown since power-up (SendMenuImage in CartApi.cpp). Nothing writes it
+; between the ROML loader and the menu's first instruction.
+ZP_MENU_TITLE_SHOWN         = $72
+
 ; Renamed and moved to avoid conflict with ZP_LOADFILE_API_SIZE0/1/2 ($80-$82)
 ZP_IRQ_API_CALLBACK_LO      = $73
 ZP_IRQ_API_CALLBACK_HI      = $74

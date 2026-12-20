@@ -629,7 +629,12 @@ function simulate(scenario, power, expectLoader = false) {
       pass('SEL retries and starts the menu');
       return board.nmi;
     }
-    assert.ok(board.run(4000, () => at(sym.INPUT_GET)), 'Menu timeout');
+    let title = false;  // the title picture, shown by the first menu only
+    assert.ok(board.run(4000, () => {
+      title ||= at(sym.DISPLAYPETGRAPHICS);
+      return at(sym.INPUT_GET);
+    }), 'Menu timeout');
+    assert.ok(title, 'No title picture in the first menu after power-up');
     assert.ok(board.io2 > 0, 'No C64 IO2 accesses');
     assert.equal(board.nmi - menuPulses, 768 + 256 + 256, 'Directory/path/memory response length');
     checkPage(0);
@@ -1048,11 +1053,21 @@ function simulate(scenario, power, expectLoader = false) {
         assert.ok(board.run(ms, () => board.resets > resets && started()), name + ' launch timeout');
       }
       const names = inner.map(file => file.name);
-      // A short SEL; wait for the menu it resets into, not the one now up.
+      // Wait for the menu the next reset starts, not the one now up. It must
+      // not show the title picture again.
+      function nextMenu(via, resets, ms) {
+        let title = false;
+        assert.ok(board.run(ms, () => {
+          if (board.resets === resets) return false;
+          title ||= at(sym.DISPLAYPETGRAPHICS);
+          return at(sym.INPUT_GET);
+        }), 'Menu timeout after ' + via);
+        assert.ok(!title, 'Title picture again after ' + via);
+      }
       function sel(via, ms) {
         const resets = board.resets;
         board.press(100);
-        assert.ok(board.run(ms, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+        nextMenu(via, resets, ms);
       }
       function selBack(via, ms = 4000) {
         sel(via, ms);
@@ -1066,7 +1081,7 @@ function simulate(scenario, power, expectLoader = false) {
         const resets = board.resets;
         board.run(100);
         press();
-        assert.ok(board.run(ms, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+        nextMenu(via, resets, ms);
         checkDir(RETURN_DIR, names);
         pass(via + ': menu back in ' + RETURN_DIR);
       }
