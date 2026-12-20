@@ -146,7 +146,7 @@ EasySD can launch a limited set of `.CRT` cartridge image files directly from th
 
 **Supported CRT types:**
 - Simple standard 8 KB (or 4 KB) ROML-only carts (hw_type=0, EXROM=0, GAME=1) with a CBM80 signature that tolerate running from RAM after transfer.
-- REX Utility carts (hw_type=12): an 8 KB ROML that reading `$DF00-$DFBF` turns off and `$DFC0-$DFFF` turns on again. They start as type 0 ones; a function that turns the ROM off to use the RAM under it overwrites its own code, because on EasySD that RAM is the code. Accepted 2026-12-17 to be tried one by one (Puma Copycard, Crack Modul, Emon, Final Coder, Happy Packer, Hires-Ripper, REX, TFG-Modul, TSI-Eprom on the card).
+- REX Utility carts (hw_type=12): an 8 KB ROML that reading `$DF00-$DFBF` turns off and `$DFC0-$DFFF` turns on again. They start as type 0 ones; a function that turns the ROM off to use the RAM under it overwrites its own code, because on EasySD that RAM is the code. All nine on the card start on hardware (2026-12-20): Puma Copycard, Crack Modul, Emon, Final Coder, Happy Packer, Hires-Ripper, REX, TFG-Modul, TSI-Eprom. Their single functions were not tested.
 - Simple Ultimax-mode CRTs (EXROM=1, GAME=0) with one ROMH image ending by `$FFFF` (8 KB at `$E000`, 4 KB at `$F000`) only when the code can tolerate the RAM-copy launch and does not depend on true GAME-low/Ultimax memory mapping after startup.
 
 **Known limitations:**

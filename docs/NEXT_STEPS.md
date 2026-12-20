@@ -234,7 +234,7 @@ during playback is PC-tested only.
 
 ---
 
-## 2c. PRG and CRT launch — reviewed, fixed in PC tests
+## 2c. PRG and CRT launch — works on hardware (2026-12-20), refusals PC-tested
 
 PRG launch works on real hardware with the INT1 firmware (2026-12-14). The
 launch path (`LoadAndLaunchOpenedFile`, `LoaderStub.65s`) was then reviewed
@@ -267,10 +267,10 @@ Fixed:
   header routine and one NMI byte routine remain; unused transfer helpers are
   gone.
 
-Hardware acceptance: a few PRGs as before; an empty `.PRG` shows the status
-line error; a single-chip Ultimax CRT, if one is at hand. AVENGER.CRT, filed
-in `GEMINI.md` as needing the real Ultimax map, ran with I/O hidden by `$34`:
-worth a retest.
+Hardware (2026-12-20): PRGs, type 0 and REX CRTs and three single-chip Ultimax
+CRTs (below) start. Still to try: an empty `.PRG` shows the status line error,
+and AVENGER.CRT, filed in `GEMINI.md` as needing the real Ultimax map, which
+ran with I/O hidden by `$34`.
 
 **MAX games showed noise for their sprites (found on hardware 2026-12-17).**
 In Ultimax mode the VIC reads `$3000-$3FFF` of its bank from ROMH
@@ -282,13 +282,15 @@ The launcher now copies `$F000-$FFFF` to `$3000-$3FFF` (VIC bank 0) before
 already done by the loader's RESTOR, and the `SHOULD_RUN_BASIC` subroutine
 call are gone. The harness `prg-types` Ultimax CRT checks the copy, and the
 check fails with the old launcher. The stub is in the firmware: it needs an
-ISP flash. Acceptance: Jupiter Lander, Kickman, Clowns show their sprites.
+ISP flash. Hardware (2026-12-20, reported by the user): Jupiter Lander, Kickman
+and Clowns are right.
 
 **REX Utility CRTs (type 12) are accepted (2026-12-17).** They are 8 KB
 ROMLs at `$8000` with CBM80, like type 0, plus a switch: reading
 `$DF00-$DFBF` turns the ROM off, `$DFC0-$DFFF` on. They start; a function
 that turns the ROM off to use the RAM under it overwrites itself, as on
-EasySD that RAM is the code. Nine are on the card, to be tried one by one.
+EasySD that RAM is the code. All nine on the card start on hardware
+(2026-12-20, reported by the user); their single functions were not tested.
 Harness: `prg-banks` starts one, `launch-errors` refuses an Epyx FastLoad
 (type 10). The CRTs the firmware still refuses were deleted from the card
 (copies in the PC's `recovery sd/8k CRT`): ten 16 KB images cut to their
@@ -399,7 +401,7 @@ mode, a CVD played to its end and SEL during a plugin, all back in the menu.
 
 ---
 
-## 2g. 8-bit WAV on a SID — measured on the ARM2SID, ARMSID detection PC-tested
+## 2g. 8-bit WAV on a SID — measured on the ARM2SID, detection works on hardware (2026-12-20)
 
 The SID mode wrote the sample's upper nibble to the master volume: 16
 levels, ~16 dB SINAD on a sine, heard as constant fizzing. The new default
@@ -482,7 +484,8 @@ from the 6581 table, 100 from the 8580 table picked by hand on a 6581, and
 `wav.test.js` runs the IRQ alone for every SID mode's table, the sample
 count, the mute and the exit keys.
 
-Hardware acceptance: on the ARM2SID the selector shows
+Hardware (2026-12-20, reported by the user): the ARM2SID is detected. As
+expected from the PC tests, the selector shows
 `DETECTED SID: ARMSID 8580` with the cursor on SID 8-BIT ARM2SID, and
 `FOREVER SID.WAV` sounds as clean as in the recording. On real 6581 and
 8580 chips Mahoney's tables are still untested here.
