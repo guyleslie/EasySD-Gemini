@@ -99,7 +99,9 @@ Both columns from the serial log on the C64:
 The harness fails if the first menu has no title or a later one has it. On the
 board: a PRG, a CVD, a WAV from a nested folder and a CRT, the menu back after
 each, a long SEL and a power cycle (the title comes back), with no error line.
-The Koala picture was not part of that run.
+Two Koala pictures followed, and a key brought the menu back in
+`/KOALA PAINTER`. What a log cannot show, the user confirmed: menu, sound,
+video and pictures were right, and so was every return.
 
 ---
 
@@ -348,7 +350,7 @@ returns to the folder, and the PRGs in `PRG` still start as programs.
 
 ---
 
-## 2f. Leaving the plugins with a key — PC tests pass, verify on hardware
+## 2f. Leaving the plugins with a key — works on hardware (2026-12-20), not every case tried
 
 Pictures, sound and video needed SEL to get back to the menu. Now
 RUN/STOP, SPACE or RETURN does it (`#EXITKEY_INIT`/`#EXITKEY_POLL` in
@@ -390,8 +392,9 @@ Harness: `wav` plays the whole file and returns by itself; `cvd` and
 with RUN/STOP, the sound with SPACE, the WAV mode selector with RUN/STOP and
 the video with RETURN, each back in `/Media Files/Second Level`.
 
-Hardware acceptance: the three keys on a picture, during a WAV in both modes
-and during a CVD; a WAV and a CVD played to the end; SEL still works.
+Hardware (2026-12-20): two pictures and a CVD left with a key, a WAV back in the
+menu (by key or at its end, the log cannot tell). Still to try: each of the
+three keys, DigiMax mode, a CVD played to the end, SEL during a plugin.
 
 ---
 
@@ -515,8 +518,8 @@ in `/PLUGINS`.
 Harness: `return-dir` launches a PRG, a KOA, a WAV and a CVD from
 `/Media Files/Second Level` and expects the menu back there after each.
 
-Hardware (2026-12-20): back in the folder after a PRG, a CRT, a WAV and a CVD.
-The Koala picture was not part of that run.
+Hardware (2026-12-20): back in the folder after a PRG, a CRT, a WAV, a CVD and
+a Koala picture.
 
 ---
 
@@ -741,6 +744,11 @@ now a fairer place to observe the symptom.
   paragraph.
 - **B6 — WavPlayer rewrite unverified.** The full rewrite in `c4e90db` has not
   been tested on hardware. Do not start it before step 4, or the symptoms mix.
+- **B11 — Koala pictures load slowly.** 2.9 s on the C64 (log, 2026-12-20).
+  The picture goes to $2000-$4710 and KOAPLUGIN.PRG to $C000 in one transfer,
+  so the Nano sends ~31 KB of zeros between them, ~1.9 s by calculation. A
+  plugin at $4800 would leave about 1 s. `KOA_PLUGIN_ADDR` and the plugin's
+  origin change together, so the Nano and the card need a matching update.
 
 ---
 
