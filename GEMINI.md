@@ -111,6 +111,7 @@ Current firmware behavior from source:
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
 - `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
 - A short SEL opens the menu in the directory of the last launch: `TransferMenu()` calls `dirFunc.Reopen()`, which walks there again from the root, and falls back to the root if it can no longer be entered. A card that `recoverSD()` initialized again starts at the root.
+- The menu shows its title picture only on the first start after power-up: the last byte of the transfer header (`ZP_MENU_TITLE_SHOWN`, `$72`) is 1 on every later one.
 - After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
 
 ### PRG File Loading (ROML loader + RAM launcher)
@@ -170,8 +171,8 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27670 B in release and 31326 B in debug out of 32768 B.
-- Static SRAM usage is 1470 B in release and 1480 B in debug out of 2048 B.
+- Flash usage is 27684 B in release and 31346 B in debug out of 32768 B.
+- Static SRAM usage is 1471 B in release and 1481 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
 

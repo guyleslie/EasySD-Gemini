@@ -17,7 +17,8 @@ python Tools/build.py arduino-monitor COM4
 
 Baud 57600. Format `<millis> [LEVEL][CATEGORY] message`, every value in the same
 line. The first line after power-up is `0 [INFO][SYS] EasySD DEBUG boot rst=N`,
-where `rst` is MCUSR: 1 power-on, 2 external reset, 4 brown-out, 8 watchdog —
+where `rst` is MCUSR: 1 power-on, 2 external reset, 4 brown-out, 8 watchdog
+(5, power-on with a slowly rising 5V rail, is what the real board logs) —
 no bootloader clears it first, so a brown-out caused by a load on the C64 5V
 rail shows up here. `millis()` stands still while a menu or launch burst runs
 with interrupts off, so the timestamps lag real time after each burst.

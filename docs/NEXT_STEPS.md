@@ -1,17 +1,17 @@
 # Next Steps
 
-Working plan, last updated 2026-12-18. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-20. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-18)
+## Status snapshot (measured 2026-12-20)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27670 / 32768 B (84%, 5098 B free) | 1470 / 2048 B (578 B free) |
-| debug | 31326 / 32768 B (95%, 1442 B free) | 1480 / 2048 B (568 B free) |
+| release | 27684 / 32768 B (84%, 5084 B free) | 1471 / 2048 B (577 B free) |
+| debug | 31346 / 32768 B (95%, 1422 B free) | 1481 / 2048 B (567 B free) |
 
 The debug build is above the Nano board's 30720 B again: flash it with ISP, as
 always. The 188-byte launcher is embedded in the Nano image. The EPROM code has
@@ -21,7 +21,7 @@ not changed.
 
 The [PC harness](../Tools/harness/README.md) runs 31 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 162 B in release and 143 B in debug. The latest
+was 152 B in release and 145 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -51,33 +51,59 @@ PetsciiDisplayer was removed from the tree in `41b6a8f` and is not coming back.
 
 ---
 
-## 1. Validate the serial log on real hardware — BLOCKING
+## 1. Validate the serial log on real hardware — DONE (2026-12-20)
 
-Owner: hardware side. Everything below depends on the log being trustworthy.
+Debug build of `f555bec` (31326 B), an FT232R on TX1 + GND, 57600 baud. 224
+lines in 188 s: every one readable, no `ERR` line, one boot line. `rst=5` at
+power-up is power-on plus brown-out, the 5V rail rising slowly. An image above
+30720 B runs.
 
-Commit `1ffc393` replaced HardwareSerial with a polled TX-only UART; step 2
-(below) then put the values into the lines. Neither has run on a real C64 yet.
+| Step | Log |
+|---|---|
+| Five menu starts | `ram=390` each time |
+| `airwolf-udi.prg`, `AMC_US.CRT`, then SEL | menu back in the launch folder |
+| `BADAPPLE.CVD`, 52 s | `card late=0 slowest=4 ms`, menu back in `/CVD` |
+| WAV from `/WAV/CHRISTMAS`, 20 s | `card late=0 slowest=4 ms`, menu back there |
+| Long SEL in the menu | `long SEL -> BASIC` |
 
-```bash
-deploy-serial-debug.bat
-python Tools/build.py arduino-monitor COM4
-```
-
-Pass criteria:
-
-- `0 [INFO][SYS] EasySD DEBUG boot rst=1` appears at power-up. `rst` is the
-  AVR reset cause; 1 is power-on, and 4 (brown-out) is worth noting on the
-  uEliteBoard64.
-- A SEL press produces `menu in / ram=...`, `image ... B` and
-  `menu listening`, then readable `[INFO][DIR] RD pg=...` lines while paging.
-- No garbled characters (garbling would mean the UBRR divisor is wrong).
-
-Wire the monitor as described in `docs/DEBUG_TOOLING.md` section 1.2 — external
-USB-TTL adapter on TX + GND, the Nano USB port unplugged.
+It also showed where the time goes; section 1b acts on that. `C64 stopped`
+does not tell a key from the end of the file: both stop the strobes.
 
 ---
 
-## 2. Debug content rework (firmware) — DONE in PC tests, verify on hardware
+## 1b. Faster menu return and media launches — DONE, works on hardware (2026-12-20)
+
+Both columns from the serial log on the C64:
+
+| | Before | After |
+|---|---|---|
+| SEL or plugin exit to the listed menu | 3.0 s | 1.4-1.5 s |
+| First SEL after power-up, with the title | 3.0 s | 3.0 s |
+| Plugin name (22 characters) to the Nano | 511 ms | 157 ms |
+| `/CVD/BADAPPLE.CVD` to the Nano | 352 ms | 113 ms |
+| RETURN on that CVD to the stream command | 1.8 s | 1.2 s |
+
+- **Title picture once per power-up.** The menu showed it for 75 frames on
+  every start. The transfer header's last byte, always 0 until now, tells it
+  whether the title has been shown (`SendMenuImage()`, `ZP_MENU_TITLE_SHOWN`
+  `$72`, which BASIC's RUN and SYS leave alone). An old menu ignores the byte
+  and an old firmware sends 0, so `EASYSD_API_VERSION` stays. Without the title
+  the menu's first strobe comes 72 ms after the last NMI; the firmware listens
+  after 6 ms.
+- **Shorter pause between the bits of a file name.** `PROT_SendBit` waits
+  1.85 ms between bits because the firmware decodes the handshake and the first
+  command by polling. A name always comes later, when the /IO2 interrupt
+  decodes, so `PROT_SendFileName` sends it with ~0.2 ms. Both pauses stay
+  outside the 350-1000 us that count as a bit.
+
+The harness fails if the first menu has no title or a later one has it. On the
+board: a PRG, a CVD, a WAV from a nested folder and a CRT, the menu back after
+each, a long SEL and a power cycle (the title comes back), with no error line.
+The Koala picture was not part of that run.
+
+---
+
+## 2. Debug content rework (firmware) — DONE, works on hardware (2026-12-20)
 
 Before: 23 call sites printed a label and expected the value from
 `LOG_PRINT`/`LOG_PRINTLN`, which the debug profile compiled out
@@ -120,9 +146,8 @@ never showed the name.
   checks these lines with `--debug`, the CVD count against the BUSY markers the
   player read.
 
-Still open: the acceptance run — one SEL, navigate, launch WAV, return cycle on
-real hardware, with a log in which every line carries its data. The PC harness
-covers boot, menu, paging, PRG/CRT launch and the WAV/CVD plugins.
+The acceptance run is section 1. Not seen on hardware yet: the refusal, launch
+error and `Stream read err=` lines of 2.8.
 
 ---
 
@@ -469,7 +494,7 @@ that never begins after SEL.
 
 ---
 
-## 4. Menu return keeps the directory — DONE in PC tests, verify on hardware
+## 4. Menu return keeps the directory — DONE, works on hardware (2026-12-20)
 
 Before, every short SEL reloaded the menu at the root: `TransferMenu()` called
 `dirFunc.ReInit()`. KoalaDisplayer did not keep the directory either, as this
@@ -490,7 +515,8 @@ in `/PLUGINS`.
 Harness: `return-dir` launches a PRG, a KOA, a WAV and a CVD from
 `/Media Files/Second Level` and expects the menu back there after each.
 
-Hardware acceptance: the same four from a subfolder, a short SEL after each.
+Hardware (2026-12-20): back in the folder after a PRG, a CRT, a WAV and a CVD.
+The Koala picture was not part of that run.
 
 ---
 
