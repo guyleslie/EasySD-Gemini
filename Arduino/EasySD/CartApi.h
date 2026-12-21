@@ -21,6 +21,7 @@
 #define PLUGIN_DAMAGED        0x13  // plugin has the wrong load address or size
 #define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML (type 0 or REX) or Ultimax CHIP
 #define PATH_TOO_LONG         0x15
+#define UNSUPPORTED_WAV       0x16  // a WAV, but not 8-bit mono PCM near 10947 Hz
 #define SUCCESSFUL            0x80
 
 // ============================================================================

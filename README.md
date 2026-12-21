@@ -56,7 +56,9 @@ SD:/
 
 FAT16 or FAT32. Directory and media paths fit in 63 bytes including the leading slash. The menu displays the first 31 bytes of each name and selects the full entry by its FAT index.
 
-**Update the Nano firmware and EASYSD.PRG together.** Menu API v2 adds command 35 to retrieve the selected media path. An older menu or firmware produces the version error screen. This update leaves the cartridge EPROM unchanged.
+WAV files must be 8-bit mono PCM at about 11 kHz (10947 Hz is exact); `Tools/wavtoeasysd.py` converts other audio. The menu names a file it cannot play.
+
+**Update the Nano firmware and EASYSD.PRG together.** They must come from the same release. An older menu or firmware produces the version error screen. This update leaves the cartridge EPROM unchanged.
 
 ---
 

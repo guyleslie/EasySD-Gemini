@@ -126,22 +126,28 @@ function noise(length, seed) {
   return bytes;
 }
 
-// 8-bit unsigned mono PCM; the plugin seeks past the 44-byte header.
-function wav(samples) {
-  const header = Buffer.alloc(44);
-  header.write('RIFF');
-  header.writeUInt32LE(36 + samples.length, 4);
-  header.write('WAVEfmt ', 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(WAV_RATE, 24);
-  header.writeUInt32LE(WAV_RATE, 28);
-  header.writeUInt16LE(1, 32);
-  header.writeUInt16LE(8, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(samples.length, 40);
-  return Buffer.concat([header, samples]);
+// One RIFF chunk, padded to an even length.
+function chunk(id, body) {
+  const head = Buffer.alloc(8);
+  head.write(id, 'latin1');
+  head.writeUInt32LE(body.length, 4);
+  return Buffer.concat([head, body, Buffer.alloc(body.length & 1)]);
+}
+
+// 8-bit unsigned mono PCM, or what `format` says. `tagged`: a longer fmt chunk
+// and other chunks on both sides of the samples, none of which may be played.
+function wav(samples, { format = {}, tagged = false } = {}) {
+  const { channels = 1, bits = 8, rate = WAV_RATE } = format;
+  const fmt = Buffer.alloc(tagged ? 18 : 16), frame = channels * bits / 8;
+  fmt.writeUInt16LE(1, 0);
+  fmt.writeUInt16LE(channels, 2);
+  fmt.writeUInt32LE(rate, 4);
+  fmt.writeUInt32LE(rate * frame, 8);
+  fmt.writeUInt16LE(frame, 12);
+  fmt.writeUInt16LE(bits, 14);
+  const tag = length => tagged ? [chunk('LIST', noise(length, 6))] : [];
+  return chunk('RIFF', Buffer.concat([Buffer.from('WAVE'), chunk('fmt ', fmt), ...tag(701),
+    chunk('data', samples), ...tag(333)]));
 }
 
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
@@ -215,12 +221,14 @@ function simulate(scenario, power, expectLoader = false) {
   // Launches the firmware refuses: [file, status line text]. /PLUGINS holds
   // only an empty CVD plugin.
   const damaged = 'FILE IS DAMAGED OR NOT SUPPORTED';
+  const WAV_REFUSED = 'NEEDS AN 8-BIT MONO 11 KHZ WAV';
   const refused = [
     // .KOA is no longer a type: a Koala picture is a PRG (PICTURE.PRG below).
     [{ name: 'BADPIC.KOA', bytes: PICTURE }, 'FILE TYPE NOT SUPPORTED'],
     [{ name: 'BADROM.CRT', bytes: cartridge(4096, 0xe000) }, 'CRT TYPE NOT SUPPORTED'],
     [{ name: 'BIG16K.CRT', bytes: cartridge(16384) }, 'CRT TYPE NOT SUPPORTED'],
-    [{ name: 'CLIP.CVD', bytes: Buffer.alloc(800) }, 'PLUGIN DAMAGED: CVDPLUGIN.PRG'],
+    [{ name: 'CLIP.CVD', bytes: cvdFile(1, CVD_FPS, length => noise(length, 2)) }, 'PLUGIN DAMAGED: CVDPLUGIN.PRG'],
+    [{ name: 'CLIP1.CVD', bytes: Buffer.alloc(800) }, damaged],
     // PRGs the RAM launcher cannot load: no data, the last page past $ffff,
     // or a page over its NMI vector and launcher (an $02a7 autostart).
     [{ name: 'EMPTY.PRG', bytes: Buffer.alloc(0) }, damaged],
@@ -230,7 +238,11 @@ function simulate(scenario, power, expectLoader = false) {
     [{ name: 'LOWLOAD.PRG', bytes: prg(0x2a7, Buffer.alloc(93, 0xea)) }, damaged],
     [{ name: 'OVERTOP.PRG', bytes: prg(0xc000, Buffer.alloc(0x4100, 0xea)) }, damaged],
     [{ name: 'PICTURE.PRG', bytes: PICTURE }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
-    [{ name: 'SOUND.WAV', bytes: Buffer.alloc(3000, 0x80) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
+    [{ name: 'SIXTEEN.WAV', bytes: wav(noise(3000, 1), { format: { bits: 16 } }) }, WAV_REFUSED],
+    [{ name: 'SOUND.WAV', bytes: wav(noise(3000, 1)) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
+    [{ name: 'SPEED44.WAV', bytes: wav(noise(3000, 1), { format: { rate: 44100 } }) }, WAV_REFUSED],
+    [{ name: 'STEREO.WAV', bytes: wav(noise(3000, 1), { format: { channels: 2 } }) }, WAV_REFUSED],
+    [{ name: 'TAGS.WAV', bytes: wav(noise(3000, 1), { tagged: true }).subarray(0, 700) }, damaged],
   ];
   if (launchErrors) {
     files = [{ name: 'PLUGINS', files: [{ name: 'CVDPLUGIN.PRG', bytes: Buffer.alloc(0) }] },
@@ -255,7 +267,7 @@ function simulate(scenario, power, expectLoader = false) {
   if (media) {
     files = [
       plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG']),
-      { name: 'SOUND.WAV', bytes: wav(sound) },
+      { name: 'SOUND.WAV', bytes: wav(sound, { tagged: true }) },
       { name: 'VIDEO.CVD', bytes: video },
     ];
   }
@@ -979,7 +991,7 @@ function simulate(scenario, power, expectLoader = false) {
         keyWait(13, 4000);
         assert.equal(board.resets, resets, file.name + ' launched');
         // The menu refuses .KOA itself; the firmware logs the code of the rest.
-        const code = { 'CRT TYPE NOT SUPPORTED': '14', [damaged]: '11' }[text] ??
+        const code = { 'CRT TYPE NOT SUPPORTED': '14', [damaged]: '11', [WAV_REFUSED]: '16' }[text] ??
           { D: '13', M: '12' }[text.match(/^PLUGIN (.)/)?.[1]];
         if (code) logged(lines, RegExp('reply error \\$' + code + '$'));
         assert.ok(board.c64.io[0x11] & 0x10, 'Display left off after ' + file.name);

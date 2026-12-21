@@ -32,16 +32,19 @@ ERR_PLUGIN_NOT_FOUND      = $12   ; /PLUGINS/<EXT>PLUGIN.PRG or the folder missi
 ERR_PLUGIN_DAMAGED        = $13   ; plugin has the wrong load address or size
 ERR_PATH_TOO_LONG         = $15
 ERR_UNSUPPORTED_CRT       = $14   ; not a single 8 KB ROML or Ultimax CHIP
+ERR_UNSUPPORTED_WAV       = $16   ; a WAV, but not 8-bit mono PCM near 10947 Hz
 
 ; Menu/firmware compatibility. The firmware refuses an EASYSD.PRG whose
 ; signature carries another value (MENU_SIGNATURE in EasySDMenu.s), so bump
 ; it whenever the menu and the firmware must be updated together.
-EASYSD_API_VERSION        = 4
+EASYSD_API_VERSION        = 5
 
 ; COMMAND_READ_DIR: the page the menu was left on (DIR_PAGE_LAST in CartApi.h)
 DIR_PAGE_LAST             = $FF
 
 ; Other EasySD constants
+INFO_WAV_START	  = 32		; PROT_GetInfoForFile: offset of a WAV's samples, 2 bytes
+INFO_WAV_LENGTH	  = 36		; and their number, 4 bytes; 0 when it is no WAV to play
 SEEK_DIRECTION_START	  = 0
 
 ; KERNAL file name, for PROT_SetName

@@ -56,7 +56,7 @@ function play(data, { key = null, joystick = 0xff, stop = false, mode = ws.PLAYT
   ram[1] = 0x37;
   ram.set(prg.subarray(2), prg.readUInt16LE(0));
   ram[ws.PLAYTYPE] = mode;
-  ram.writeUInt32LE(44 + data.length, ws.INFOBUF + 28);
+  ram.writeUInt32LE(data.length, ws.INFOBUF + ws.INFO_WAV_LENGTH);
   ram.set([0x20, ws.COUNT_SAMPLES & 255, ws.COUNT_SAMPLES >> 8,  // JSR COUNT_SAMPLES
     0xb0, 3, 0x4c, ws.StartPlayback & 255, ws.StartPlayback >> 8], 0x200);
   const done = data.length ? ws.STOP_PLAYBACK : 0x208;

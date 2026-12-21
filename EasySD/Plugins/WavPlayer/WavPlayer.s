@@ -37,7 +37,6 @@ PLAYTYPE_SID8_8580 = 1
 PLAYTYPE_ARM2SID   = 2
 PLAYTYPE_SID4      = 3
 PLAYTYPE_DIGIMAX   = 4
-WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
 ; ---- Macro includes (must come before first use) ----
 .include "../../Loader/APIMacros.s"
@@ -73,10 +72,18 @@ MAIN:
         JMP ERROR_OPENING_FILE
 
 OPENED:
-        #GETFILEINFO INFOBUF    ; the file size, for the sample count
+        #GETFILEINFO INFOBUF    ; where the samples are and how many
         BCS LEAVE_TO_MENU
         JSR COUNT_SAMPLES
-        BCS LEAVE_TO_MENU       ; no samples after the header
+        BCS LEAVE_TO_MENU       ; nothing to play
+        ; Go there now: the mode's sample table is built over INFOBUF.
+        LDA INFOBUF + INFO_WAV_START
+        STA ZP_IRQ_API_SEEK_LO
+        LDA INFOBUF + INFO_WAV_START + 1
+        STA ZP_IRQ_API_SEEK_HI
+        LDX #SEEK_DIRECTION_START
+        JSR PROT_SeekFile
+        BCS LEAVE_TO_MENU
         JSR DETECT_SID          ; display still off, IRQs off: no stolen cycles
 
 OPENINGCONT:
@@ -100,14 +107,12 @@ ERROR_OPENING_FILE:
         RTS                     ; never reached
 
 ; ============================================================
-; STREAMFILE — seek past header, start IO2 stream, launch IRQ
+; STREAMFILE — start IO2 stream, launch IRQ
 ; ============================================================
 STREAMFILE:
-        ; The VIC can keep fetching badlines until the end of the frame
-        ; in which DEN is cleared. Let that frame expire during the seek,
-        ; before the first timer IRQ can be delayed by 43 cycles.
-        JSR PROT_DisableDisplay
-        JSR SeekPastWavHeader
+        ; The VIC fetches badlines until the end of the picture in which DEN
+        ; is cleared. Wait for it: one would delay a timer IRQ by 43 cycles.
+        JSR PROT_HideDisplay
 
         ; Start Arduino IO2 double-buffer streaming.
         ; A=0 initialDelay, X=0 countStreamedBytes, Y=$80 EOF pad byte
@@ -171,39 +176,18 @@ LEAVE_HALT:
 .endif
 
 ; ============================================================
-; SeekPastWavHeader — skip the 44-byte PCM WAV header. It sits after the
-; main loop: before it, PLAYING, KEYCHECK and STOP_PLAYBACK would cross a
-; page (see the check above).
-; ============================================================
-SeekPastWavHeader:
-        LDA #<WAV_HEADER_SIZE
-        STA ZP_IRQ_API_SEEK_LO
-        LDA #>WAV_HEADER_SIZE
-        STA ZP_IRQ_API_SEEK_HI
-        LDX #SEEK_DIRECTION_START
-        JSR PROT_SeekFile
-        RTS
-
-; ============================================================
-; COUNT_SAMPLES — LEFT = the samples after the 44-byte header, from the
-; file size in INFOBUF, in the form the IRQ counts down (COUNTSAMPLE): the
-; low byte is the count's, the other two one more than those of count-1.
-; Carry set: no samples. 2^24 samples or more (25 minutes) play 2^24.
+; COUNT_SAMPLES — LEFT = the number of samples, from INFOBUF, in the form
+; the IRQ counts down (COUNTSAMPLE): the low byte is the count's, the other
+; two one more than those of count-1. Carry set: no samples. 2^24 samples or
+; more (25 minutes) play 2^24.
 ; ============================================================
 COUNT_SAMPLES:
-        LDA INFOBUF + 28
-        SEC
-        SBC #WAV_HEADER_SIZE
-        STA LEFT
-        LDA INFOBUF + 29
-        SBC #0
-        STA LEFT + 1
-        LDA INFOBUF + 30
-        SBC #0
-        STA LEFT + 2
-        LDA INFOBUF + 31
-        SBC #0
-        BCC CS_NONE             ; shorter than the header
+        LDX #2
+-       LDA INFOBUF + INFO_WAV_LENGTH,X
+        STA LEFT,X
+        DEX
+        BPL -
+        LDA INFOBUF + INFO_WAV_LENGTH + 3
         BNE CS_MAX
         LDA LEFT
         ORA LEFT + 1
@@ -904,7 +888,7 @@ SID_ARMSID:     .byte 0         ; DETECT_ARMSID: $80 on an ARMSID or ARM2SID
 
 .align $100
 D418_TABLE: .fill 256, 0        ; the SID modes' sample -> $D418 table
-INFOBUF = D418_TABLE            ; PROT_GetInfoForFile takes a whole page; size at +28
+INFOBUF = D418_TABLE            ; PROT_GetInfoForFile takes a whole page
 
 .include "Arm2SidTable.s"
 .if * - TABLE_ARM2SID != 256

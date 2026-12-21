@@ -294,25 +294,75 @@ void CartApi::HandleSeekFile() {
   HandleResponse(ok ? SUCCESSFUL : CANT_SEEK, 1);
 }
 
+static uint16_t Le16(const uint8_t* p) { return p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t Le32(const uint8_t* p) { return Le16(p) | ((uint32_t)Le16(p + 2) << 16); }
+
+// Finds the samples of a WAV: 8-bit mono PCM at about the player's fixed
+// 10947 Hz (11025 plays 0.7% slow). Other chunks, such as tags, may come
+// before and after them. PROT_SeekFile takes 16 bits, so the samples have to
+// start in the first 64 KB. Leaves the file position anywhere.
+static uint8_t FindWavSamples(File& file, uint16_t& start, uint32_t& length) {
+  uint8_t* head = sharedBuf.ni + 194;  // free during command dispatch, see IsSupportedCrt
+  const uint32_t size = file.fileSize();
+  if (!file.seekSet(0) || file.read(head, 12) != 12 ||
+      memcmp_P(head, PSTR("RIFF"), 4) != 0 || memcmp_P(head + 8, PSTR("WAVE"), 4) != 0) {
+    return INVALID_CONTENT;
+  }
+  bool format = false;
+  uint32_t at = 12;
+  for (uint8_t chunks = 0; chunks < 64 && at <= 0xFFFFUL - 8; ++chunks) {
+    if (!file.seekSet(at) || file.read(head, 8) != 8) return INVALID_CONTENT;
+    const uint32_t chunk = Le32(head + 4);
+    at += 8;
+    if (memcmp_P(head, PSTR("data"), 4) == 0) {
+      start = at;
+      length = size - at;  // a file cut short, or a size its writer never filled in
+      if (chunk < length) length = chunk;
+      return format && length ? SUCCESSFUL : INVALID_CONTENT;
+    }
+    if (chunk > size) return INVALID_CONTENT;
+    if (memcmp_P(head, PSTR("fmt "), 4) == 0) {
+      if (chunk < 16 || file.read(head, 16) != 16) return INVALID_CONTENT;
+      const uint32_t rate = Le32(head + 4);
+      if (Le16(head) != 1 || Le16(head + 2) != 1 || Le16(head + 14) != 8 ||
+          rate < 10400 || rate > 11600) {
+        return UNSUPPORTED_WAV;
+      }
+      format = true;
+    }
+    at += chunk + (chunk & 1);  // chunks start on even bytes
+  }
+  return INVALID_CONTENT;
+}
+
+// "CVD2", 5-50 pictures a second, at least one picture: what the player takes.
+static bool IsPlayableCvd(File& file) {
+  uint8_t* head = sharedBuf.ni + 194;
+  return file.seekSet(0) && file.read(head, 7) == 7 && memcmp_P(head, PSTR("CVD2"), 4) == 0 &&
+         head[4] >= 5 && head[4] <= 50 && Le16(head + 5) != 0;
+}
+
+// Bytes 28-31 of the page: the file size. Bytes 32-33 and 36-39: where the
+// samples of a WAV start and how many there are, 0 for any other file.
 void CartApi::HandleGetInfoForFile() {
   if (!workingFile.isOpen()) {
     HandleResponse(FILE_IS_NOT_OPENED, 0);
     return;
   }
-  // Use fileSize() — value is cached by sd.open(), no SPI access.
-  // dirEntry() re-reads the directory sector via SPI and hangs in this context
-  // (confirmed: BUG-F). All callers (#GETFILEINFO) only need bytes 28-31 (size).
-  uint32_t sz = workingFile.fileSize();
+  // fileSize() is cached by sd.open(). dirEntry() would read the directory
+  // sector again and hangs in this context (BUG-F).
+  uint32_t info[3] = { workingFile.fileSize(), 0, 0 };
+  uint16_t start = 0;
+  if (FindWavSamples(workingFile, start, info[2]) == SUCCESSFUL) info[1] = start;
+  else info[2] = 0;
+  workingFile.seekSet(0);
   HandleResponse(SUCCESSFUL, 1);
   // Keep 256-byte page framing deterministic for the C64 receiver.
   cartInterface.ResetIndex();
   noInterrupts();
   for (uint8_t i = 0; i < 28; i++) cartInterface.TransmitByteFast(0);
-  cartInterface.TransmitByteFast((uint8_t)(sz));
-  cartInterface.TransmitByteFast((uint8_t)(sz >> 8));
-  cartInterface.TransmitByteFast((uint8_t)(sz >> 16));
-  cartInterface.TransmitByteFast((uint8_t)(sz >> 24));
-  for (uint16_t i = 32; i < 256; i++) cartInterface.TransmitByteFast(0);
+  for (uint8_t i = 0; i < sizeof(info); i++) cartInterface.TransmitByteFast(((uint8_t*)info)[i]);
+  for (uint8_t i = 28 + sizeof(info); i != 0; i++) cartInterface.TransmitByteFast(0);
   interrupts();
   delayMicroseconds(20);
 }
@@ -346,6 +396,21 @@ void CartApi::HandleGetPath(bool media) {
     strcpy(path, dirFunc.currentPath);
     if (strlen(path) + (path[1] != 0) + strlen(name) >= 64) {
       HandleResponse(PATH_TOO_LONG, 1);
+      return;
+    }
+    // The menu can still show a refusal; the plugin could only leave.
+    if (!dirFunc.OpenFileByDirIdx(s_pageRows[row], workingFile)) {
+      HandleResponse(FILE_CANNOT_BE_OPENED, 1);
+      return;
+    }
+    uint16_t start;
+    uint32_t length;
+    const uint8_t refusal = type == ENTRY_TYPE_WAV ? FindWavSamples(workingFile, start, length)
+        : IsPlayableCvd(workingFile) ? SUCCESSFUL : INVALID_CONTENT;
+    workingFile.close();
+    if (refusal != SUCCESSFUL) {
+      LOGEV(SYS, "refused %s", name);
+      HandleResponse(refusal, 1);
       return;
     }
     if (path[1]) strcat(path, "/");
