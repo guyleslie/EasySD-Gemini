@@ -6,12 +6,9 @@
 // at a time by collecting the N smallest entries strictly greater than a
 // watermark. On hardware that path needs an SD card, a C64 and a human pressing
 // keys, which is why five revert/restore commits went through it without ever
-// pinning down what was wrong. The primitives are pure functions, so they can
-// be driven here in a second.
-//
-// The page loop below mirrors the firmware pass 1 + pass 2 in
-// Arduino/EasySD/CartApi.cpp (HandleReadDirectory). If that loop changes, this
-// model must change with it.
+// pinning down what was wrong. The page collection (collectDirPage) is a
+// template over the directory it reads, so the firmware's own loop runs here in
+// a second, on a directory in RAM.
 
 #include "../Arduino/EasySD/DirSort.h"
 
@@ -51,54 +48,84 @@ static void expectEq(const std::vector<std::string>& got,
   printList("got: ", got);
 }
 
-// ---------------------------------------------------------------- the model
+// ------------------------------------------------------------ the directory
 
 struct Entry {
   std::string name;
   bool isDir;
 };
 
-// Match the firmware's 31-byte previews and FAT-index tie break.
-static std::vector<std::string> collectPage(const std::vector<Entry>& dir,
-                                            std::string& wmName,
-                                            uint8_t& wmIsDir, uint16_t& wmIdx,
-                                            uint8_t cap) {
-  std::vector<DirSortSlot> slots(cap);
-  uint8_t numSlots = 0;
+// The part of DirFunction that collectDirPage() uses, with its behaviour: ".."
+// comes first in a subdirectory and is counted, names are cut to 31 bytes, and
+// the FAT indices have gaps, as long names take several directory entries.
+struct RamDir {
+  const std::vector<Entry>& entries;
+  uint8_t InSubDir;
+  size_t next = 0;
+  int readsLeft = -1;  // ReadSortName() fails once this is 0; -1: never
 
-  for (uint16_t i = 0; i < dir.size(); ++i) {
-    const std::string name = dir[i].name.substr(0, 31);
-    const uint8_t isDir = dir[i].isDir ? 1 : 0;
-    if (name == "..") continue;
-    if (compareIndexed(isDir, name.c_str(), i, wmIsDir, wmName.c_str(), wmIdx) <= 0) continue;
-    const bool ok = sortSlotInsert(slots.data(), numSlots, cap, name.c_str(), i, isDir,
-        [&](uint16_t idx, char* out) {
-          std::strcpy(out, dir.at(idx).name.substr(0, 31).c_str());
-          return true;
-        });
-    if (!ok) { expect(false, "unexpected sort failure"); return {}; }
+  char currentFileName[32];
+  uint16_t currentDirIdx = 0;
+  uint8_t IsDirectory = 0;
+
+  RamDir(const std::vector<Entry>& list, bool sub) : entries(list), InSubDir(sub) {}
+
+  static uint16_t fatIndex(size_t i) { return (uint16_t)(3 * i + 2); }
+  static size_t position(uint16_t idx) { return (idx - 2) / 3; }
+  uint16_t count() const { return (uint16_t)(entries.size() + InSubDir); }
+
+  void show(const std::string& name, bool isDir) {
+    std::strcpy(currentFileName, name.substr(0, 31).c_str());
+    IsDirectory = isDir;
   }
-  std::vector<std::string> sent;
-  for (uint8_t i = 0; i < numSlots; ++i) {
-    const Entry& e = dir[slots[i].dirIdx];
-    sent.push_back(e.name);
-    wmName = e.name.substr(0, 31);
-    wmIdx = slots[i].dirIdx;
-    wmIsDir = e.isDir ? 1 : 0;
+  void Rewind() { next = 0; }
+  int Iterate() {
+    if (next >= count()) return 0;
+    const size_t i = next++;
+    if (InSubDir && i == 0) { show("..", true); return 1; }
+    const Entry& e = entries[i - InSubDir];
+    show(e.name, e.isDir);
+    currentDirIdx = fatIndex(i - InSubDir);
+    return 1;
   }
-  return sent;
+  bool ReadSortName(uint16_t idx, char* out, uint8_t* isDir = nullptr) {
+    if (readsLeft == 0) return false;
+    if (readsLeft > 0) --readsLeft;
+    const Entry& e = entries.at(position(idx));
+    std::strcpy(out, e.name.substr(0, 31).c_str());
+    if (isDir) *isDir = e.isDir;
+    return true;
+  }
+};
+
+// One page as the menu gets it, without the ".." row.
+static bool readPage(RamDir& dir, PageBoundaries& boundaries, uint8_t page, uint8_t rows,
+                     std::vector<std::string>& names) {
+  names.clear();
+  const uint8_t items = pageItemCount(dir.count(), rows, page);
+  if (!items) return true;
+  const uint8_t target = items - (dir.InSubDir && page == 0);
+  std::vector<DirSortSlot> slots(rows);
+  if (!collectDirPage(dir, slots.data(), boundaries, page, rows, target)) return false;
+  for (uint8_t i = 0; i < target; ++i) {
+    names.push_back(dir.entries.at(RamDir::position(slots[i].dirIdx)).name);
+  }
+  return true;
 }
 
 // Page through the whole directory the way the menu does.
-static std::vector<std::string> pageThrough(const std::vector<Entry>& dir, uint8_t pageSize) {
-  std::vector<std::string> all;
-  std::string wmName;
-  uint8_t wmIsDir = 1;   // firmware starts with an empty name and isDir = 1
-  uint16_t wmIdx = 0;
-  while (all.size() <= dir.size()) {
-    std::vector<std::string> page = collectPage(dir, wmName, wmIsDir, wmIdx, pageSize);
-    if (page.empty()) break;
-    all.insert(all.end(), page.begin(), page.end());
+static std::vector<std::string> pageThrough(const std::vector<Entry>& entries, uint8_t rows,
+                                            bool sub = false) {
+  RamDir dir(entries, sub);
+  PageBoundaries boundaries;
+  boundaries.clear();
+  std::vector<std::string> all, names;
+  for (unsigned page = 0; page * rows < dir.count(); ++page) {
+    if (!readPage(dir, boundaries, (uint8_t)page, rows, names)) {
+      expect(false, "unexpected scan failure");
+      break;
+    }
+    all.insert(all.end(), names.begin(), names.end());
   }
   return all;
 }
@@ -217,6 +244,73 @@ static void test_mixed_prefixes() {
   }
 }
 
+static std::vector<Entry> numbered(int count) {
+  std::vector<Entry> dir;
+  char name[32];
+  for (int i = 0; i < count; ++i) {
+    std::snprintf(name, sizeof name, "ENTRY %03d", i);
+    dir.push_back({name, i % 9 == 0});
+  }
+  std::shuffle(dir.begin(), dir.end(), std::mt19937(7));
+  return dir;
+}
+
+static void test_page_item_count() {
+  std::printf("items on a page\n");
+  expect(pageItemCount(0, 21, 0) == 0, "empty directory");
+  expect(pageItemCount(21, 21, 0) == 21, "one full page");
+  expect(pageItemCount(21, 21, 1) == 0, "nothing after a full last page");
+  expect(pageItemCount(22, 21, 1) == 1, "one entry on the last page");
+  expect(pageItemCount(22, 21, 255) == 0, "stale page number");
+}
+
+static void test_subdirectory() {
+  std::printf("the .. row of a subdirectory\n");
+  const auto dir = numbered(50);
+  for (uint8_t rows = 1; rows <= 21; ++rows) {
+    expectEq(pageThrough(dir, rows, true), expectedOrder(dir), "nothing lost next to ..");
+  }
+  expectEq(pageThrough({}, 21, true), {}, "a subdirectory with only ..");
+}
+
+// Any page in any order: the 16 boundaries kept may be missing or overwritten.
+static void test_random_access() {
+  std::printf("pages in random order\n");
+  const auto entries = numbered(200);
+  const auto sorted = expectedOrder(entries);
+  std::mt19937 rng(11);
+  for (int sub = 0; sub <= 1; ++sub) {
+    const uint8_t rows = 5;
+    RamDir dir(entries, sub);
+    PageBoundaries boundaries;
+    boundaries.clear();
+    const unsigned pages = (dir.count() + rows - 1) / rows;
+    for (int i = 0; i < 200; ++i) {
+      if (i % 20 == 0) boundaries.clear();  // a new menu opens on a later page
+      const uint8_t page = (uint8_t)(rng() % pages);
+      const size_t from = page ? page * rows - sub : 0;
+      const size_t to = std::min<size_t>((page + 1) * rows - sub, sorted.size());
+      std::vector<std::string> names;
+      expect(readPage(dir, boundaries, page, rows, names), "random page is read");
+      expectEq(names, {sorted.begin() + from, sorted.begin() + to}, "random page");
+    }
+  }
+}
+
+static void test_scan_failures() {
+  std::printf("failed scans\n");
+  const auto entries = numbered(30);
+  std::vector<DirSortSlot> slots(10);
+  PageBoundaries boundaries;
+  boundaries.clear();
+  RamDir dir(entries, false);
+  dir.readsLeft = 0;
+  expect(!collectDirPage(dir, slots.data(), boundaries, 1, 10, 10), "boundary name unreadable");
+  dir.readsLeft = -1;
+  boundaries.clear();
+  expect(!collectDirPage(dir, slots.data(), boundaries, 3, 10, 1), "fewer entries than counted");
+}
+
 int main() {
   std::printf("dirsort tests\n\n");
   test_compare_order();
@@ -225,6 +319,10 @@ int main() {
   test_page_size_one();
   test_b1_truncated_key_collision();
   test_mixed_prefixes();
+  test_page_item_count();
+  test_subdirectory();
+  test_random_access();
+  test_scan_failures();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

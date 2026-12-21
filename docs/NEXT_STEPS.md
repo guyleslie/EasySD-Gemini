@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-21. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 24562 / 32768 B (75%, 8206 B free) | 1452 / 2048 B (596 B free) |
-| debug | 27998 / 32768 B (85%, 4770 B free) | 1462 / 2048 B (586 B free) |
+| release | 24584 / 32768 B (75%, 8184 B free) | 1452 / 2048 B (596 B free) |
+| debug | 28040 / 32768 B (85%, 4728 B free) | 1462 / 2048 B (586 B free) |
 
 Dead code went on 2026-12-21: commands no C64 program sends, unused library
 routines and macros, the menu's old start-up code. Not yet run on the C64; flash
@@ -28,7 +28,7 @@ hardware: a 16-bit or 44.1 kHz WAV, a WAV with tags, an old CVD.
 
 The [PC harness](../Tools/harness/README.md) runs 32 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 199 B in release and 192 B in debug. The latest
+was 200 B in release and 192 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -785,8 +785,9 @@ now a fairer place to observe the symptom.
     after putting one in.
 - **B4 — Regression safety net. STARTED.** `python Tools/build.py test` compiles
   and runs `Tests/*_test.cpp` on the host with any g++ on PATH. `DirSort.h` holds
-  the extracted display-order primitives, included by both `CartApi.cpp` and the
-  tests; the release firmware was verified byte-identical after the extraction.
+  the display order and, since 2026-12-21, the whole page collection
+  (`collectDirPage()`), so the tests run the firmware's own loop on a directory
+  in RAM instead of a copy of it.
   Worth extending next: `DirFunction` path handling (the `GoBack` / `ChangeDirectory`
   rollback rules) and the `LFN -> SFN` fallback, both of which are also pure logic
   wrapped around SdFat calls.

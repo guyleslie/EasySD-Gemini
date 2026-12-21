@@ -4,6 +4,13 @@
 // Shared by the AVR firmware and the host-side pagination tests.
 #include <stdint.h>
 #include <string.h>
+#ifdef ARDUINO
+  #include "EasySDLog.h"
+#else
+  #define LOGIV(cat, fmt, ...) ((void)0)
+#endif
+
+static const uint16_t INVALID_DIR_IDX = 0xFFFF;
 
 // One slot in the in-place sort buffer overlaid on sharedBuf.ni.
 // 19 bytes * 21 = 399 bytes <= NON_INTERRUPTED_BUFFER_SIZE (400).
@@ -60,6 +67,64 @@ static bool sortSlotInsert(DirSortSlot* slots, uint8_t& count, uint8_t cap,
   slots[lo].dirIdx = idx;
   slots[lo].isDir = isDir;
   return true;
+}
+
+// The FAT index of the last entry before a page, for the last 16 pages found.
+// Each nonzero page tag names the page its boundary comes right before.
+struct PageBoundaries {
+  struct Boundary { uint16_t idx; uint8_t page; };
+  Boundary slots[16];
+
+  Boundary& at(uint8_t page) { return slots[page % 16]; }
+  void clear() { memset(slots, 0, sizeof(slots)); }
+};
+
+// How many of a directory's `count` entries, ".." included, are on `page`:
+// none past the end, where the C64 may still ask with an old page number.
+static uint8_t pageItemCount(uint16_t count, uint8_t capacity, uint8_t page) {
+  const uint16_t before = (uint16_t)capacity * page;
+  if (before >= count) return 0;
+  return count - before < capacity ? count - before : capacity;
+}
+
+// Collects the `target` entries of `page` in display order, ".." not counted:
+// it only takes up a row of page 0. Each scan keeps the smallest entries
+// after the last one of the page before. Replays only missing boundaries,
+// using the same ordering for every scan. False: a read failed, or the
+// directory does not hold what its count says. `Dir` is DirFunction, or the
+// tests' directory in RAM.
+template<typename Dir>
+static bool collectDirPage(Dir& dir, DirSortSlot* slots, PageBoundaries& boundaries,
+                           uint8_t page, uint8_t capacity, uint8_t target) {
+  uint8_t first = page;
+  while (first && boundaries.at(first).page != first) --first;
+  uint16_t after = first ? boundaries.at(first).idx : INVALID_DIR_IDX;
+  // base < page: the boundary cache missed and pages base..page-1 are replayed.
+  LOGIV(DIR, "RD base pg=%u wm=%u", first, after);
+  for (uint8_t p = first; ; ++p) {
+    char name[32];
+    uint8_t isDir = 0;
+    if (after != INVALID_DIR_IDX && !dir.ReadSortName(after, name, &isDir)) return false;
+    if (p == page && after != INVALID_DIR_IDX) LOGIV(DIR, "RD wm %s", name);
+    const uint8_t limit = p == page ? target : capacity - (p == 0 && dir.InSubDir);
+    uint8_t count = 0;
+    dir.Rewind();
+    while (limit && dir.Iterate()) {
+      const char* candidate = dir.currentFileName;
+      if (!strcmp(candidate, "..")) continue;
+      if (after != INVALID_DIR_IDX &&
+          compareIndexed(dir.IsDirectory, candidate, dir.currentDirIdx,
+                         isDir, name, after) <= 0) continue;
+      if (!sortSlotInsert(slots, count, limit, candidate, dir.currentDirIdx,
+                          dir.IsDirectory, [&dir](uint16_t idx, char* out) {
+                            return dir.ReadSortName(idx, out);
+                          })) return false;
+    }
+    if (count != limit) return false;
+    if (count) after = slots[count - 1].dirIdx;
+    if (p != 255) boundaries.at(p + 1) = {after, (uint8_t)(p + 1)};
+    if (p == page) return true;
+  }
 }
 
 #endif  // _DIRSORT_H

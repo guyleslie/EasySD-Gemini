@@ -38,13 +38,9 @@ static const char kMemStatusC64Stk[] PROGMEM = "B C64 STK:";
 
 // The last three sort slots used to overlap the row index cache. Keep the
 // indices separate, and save space by caching FAT indices instead of names.
-// Each nonzero page tag identifies the boundary immediately BEFORE that page.
-static const uint16_t INVALID_DIR_IDX = 0xFFFF;
 static uint16_t s_pageRows[PAGE_ROWS];
-struct Boundary { uint16_t idx; uint8_t page; };
-static Boundary s_boundaries[16];
+static PageBoundaries s_boundaries;
 static uint8_t s_pageSize;
-static Boundary& boundary(uint8_t page) { return s_boundaries[page % 16]; }
 static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
 // Where the menu was left: the page it read last and the row it launched
@@ -61,7 +57,7 @@ static void InvalidatePageEntryCache() {
   s_menuPage = s_menuRow = 0;
   s_pageEntryCount = 0;
   s_pageEntryPage = 0xFF;
-  memset(s_boundaries, 0, sizeof(s_boundaries));
+  s_boundaries.clear();
 }
 
 static uint16_t ReadAndPadBuffer(File &file, uint8_t *buffer, uint16_t length, uint8_t padValue) {
@@ -455,39 +451,6 @@ void CartApi::HandleGetMemoryStatus() {
   delayMicroseconds(20);
 }
 
-// Replay only missing boundaries, using the same ordering for every scan.
-static bool CollectPage(uint8_t page, uint8_t capacity, uint8_t target) {
-  uint8_t first = page;
-  while (first && boundary(first).page != first) --first;
-  uint16_t after = first ? boundary(first).idx : INVALID_DIR_IDX;
-  // base < page: the boundary cache missed and pages base..page-1 are replayed.
-  LOGIV(DIR, "RD base pg=%u wm=%u", first, after);
-  for (uint8_t p = first; ; ++p) {
-    char name[32];
-    uint8_t isDir = 0;
-    if (after != INVALID_DIR_IDX && !dirFunc.ReadSortName(after, name, &isDir)) return false;
-    if (p == page && after != INVALID_DIR_IDX) LOGIV(DIR, "RD wm %s", name);
-    const uint8_t limit = p == page ? target : capacity - (p == 0 && dirFunc.InSubDir);
-    uint8_t count = 0;
-    dirFunc.Rewind();
-    while (limit && dirFunc.Iterate()) {
-      const char* candidate = dirFunc.currentFileName;
-      if (!strcmp(candidate, "..")) continue;
-      if (after != INVALID_DIR_IDX &&
-          compareIndexed(dirFunc.IsDirectory, candidate, dirFunc.currentDirIdx,
-                         isDir, name, after) <= 0) continue;
-      if (!sortSlotInsert(sharedBuf.slots, count, limit, candidate, dirFunc.currentDirIdx,
-                          dirFunc.IsDirectory, [](uint16_t idx, char* out) {
-                            return dirFunc.ReadSortName(idx, out);
-                          })) return false;
-    }
-    if (count != limit) return false;
-    if (count) after = sharedBuf.slots[count - 1].dirIdx;
-    if (p != 255) boundary(p + 1) = {after, (uint8_t)(p + 1)};
-    if (p == page) return true;
-  }
-}
-
 void CartApi::HandleReadDirectory() {
   // Clear the bank register immediately so the C64's WAITFOR loop sees 0
   // while we run pass 1 (SD scan).  HandleResponse() sets it to SUCCESSFUL
@@ -520,22 +483,12 @@ void CartApi::HandleReadDirectory() {
     return;
   }
   const uint16_t maxBytesToTransfer = (uint16_t)dataLength * 256;
-  const uint16_t startingIndex = (uint16_t)numberOfEntries * startPage;
-
-  // Guard against stale page index: return 0 items instead of wrapping.
-  uint8_t currentItemsCount;
-  if (startingIndex >= (uint16_t)dirFunc.GetCount()) {
-    currentItemsCount = 0;
-  } else if ((uint16_t)dirFunc.GetCount() >= startingIndex + numberOfEntries) {
-    currentItemsCount = numberOfEntries;
-  } else {
-    currentItemsCount = (uint8_t)(dirFunc.GetCount() - startingIndex);
-  }
+  const uint8_t currentItemsCount = pageItemCount(dirFunc.GetCount(), numberOfEntries, startPage);
   const uint8_t pagePadValue = (dirFunc.GetCount() % numberOfEntries) > 0 ? 1 : 0;
   const uint8_t pageCount = (uint8_t)(dirFunc.GetCount() / numberOfEntries + pagePadValue);
 
   // ".." occupies sorted position 0 when in a subdirectory.
-  const bool dotdotOnThisPage = (dirFunc.InSubDir != 0 && startingIndex == 0);
+  const bool dotdotOnThisPage = (dirFunc.InSubDir != 0 && startPage == 0);
   // Number of real (non-"..") entries the sort scan must collect.
   const uint8_t scanTarget = currentItemsCount - (dotdotOnThisPage ? 1 : 0);
   LOGIV(DIR, "RD items=%u slots=%u", currentItemsCount, scanTarget);
@@ -545,7 +498,8 @@ void CartApi::HandleReadDirectory() {
     s_pageSize = numberOfEntries;
   }
   s_pageEntryCount = 0;
-  if (currentItemsCount && !CollectPage(startPage, numberOfEntries, scanTarget)) {
+  if (currentItemsCount && !collectDirPage(dirFunc, sharedBuf.slots, s_boundaries,
+                                           startPage, numberOfEntries, scanTarget)) {
     InvalidatePageEntryCache();
     LOGE(DIR, "RD scan failed");
     HandleResponse(FILE_INFO_FAILED, 1);
