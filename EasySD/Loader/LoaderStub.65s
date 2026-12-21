@@ -37,7 +37,6 @@ DEFAULT_NMI_HANDLER = $FE47
 DEFAULT_IRQ_HANDLER = $EA31
 
 
-BORDER			= $D020
 
 
 
@@ -66,6 +65,10 @@ BORDER			= $D020
 	LDA #$37					;Restore default memory layout
 	STA $01	
 	
+; Wait for the border below the picture (raster line 256 or later): enabled in
+; lines $31-$33, the VIC shows one picture full of the byte at $3FFF.
+-	BIT $D011
+	BPL -
 	LDA #$1B					;%00011011 ; Enable VIC again
 	STA $D011
 	
@@ -76,9 +79,6 @@ BORDER			= $D020
 	STA $DC0D	
 		
 LAUNCH
-	LDA #0
-	STA BORDER
-
 ; Decide whether the loaded PRG should be started with BASIC RUN
 ; (LAUNCH_BASIC) or by a JMP (DATA_LOW) to the load address (MACHINELANG).
 ;
