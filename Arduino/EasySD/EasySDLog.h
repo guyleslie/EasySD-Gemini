@@ -163,11 +163,11 @@
   //============================================================================
   #define TRACE_BOOT           1  // setup(): cartridge lines configured
   #define TRACE_MENU_START     2  // TransferMenu() entered
-  #define TRACE_MENU_BURST     3  // menu header sent, data burst starts
+  #define TRACE_MENU_BURST     3  // menu header and launcher sent, data burst starts
   #define TRACE_MENU_DONE      4  // menu burst finished, EXROM released
   #define TRACE_SESSION_OPEN   5  // listening for the menu session
   #define TRACE_EXIT_TO_MENU   6  // COMMAND_EXIT_TO_MENU decoded
-  #define TRACE_LAUNCH_BURST   7  // PRG/plugin header sent, data burst starts
+  #define TRACE_LAUNCH_BURST   7  // the same for a PRG, CRT, plugin or Koala picture
   #define TRACE_LAUNCH_DONE    8  // launch burst finished
   #define TRACE_C64_RESET      9  // external C64 reset seen on D9
 

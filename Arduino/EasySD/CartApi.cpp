@@ -769,14 +769,49 @@ static bool TransmitFileBytes(File& file, uint16_t remaining, uint8_t* buf, uint
   return true;
 }
 
+// Every launch - menu, error screen, PRG, CRT, Koala picture - is
+//   StartBurst(), the data, EndBurst()
+// after EndListening(). StartBurst() resets the C64 into the ROML loader and
+// sends the header and the launcher. It returns with interrupts off: only
+// TransmitFileBytes() lets them run, between NMIs.
+static void StartBurst(uint16_t bootMs, uint16_t launch, uint16_t start, uint16_t length,
+                       uint8_t type, uint8_t menuTitleShown = 0) {
+  cartInterface.ResetIndex();
+  cartInterface.EnableCartridge();
+  cartInterface.ResetC64();
+  delay(bootMs);  // the loader has to be waiting for the first NMI
+  noInterrupts();
+  SendHeader(launch, start, length, type, menuTitleShown);
+  SendLoaderStub();
+}
+
+// `sent`: all `length` data bytes went out. Fills the last page and hides the
+// ROML. Otherwise holds the C64 in reset, as a partial program must never
+// run; the caller then shows the error screen, which releases it.
+static bool EndBurst(bool sent, uint16_t length) {
+  if (!sent) {
+    cartInterface.ResetLow();
+    interrupts();
+    return false;
+  }
+  TransmitZeroBytes((uint8_t)-length);
+  interrupts();
+  // The C64 left the ROML for the launcher in the cassette buffer about
+  // 60 us after the last NMI. Hide the ROML before the launcher looks for
+  // CBM80 at $8004 or the program reads $8000-$9FFF.
+  delayMicroseconds(30);
+  cartInterface.DisableCartridge();
+  return true;
+}
+
 // ============================================================================
 // CartApi PUBLIC METHODS
 // ============================================================================
 
-// workingFile holds a Koala PRG (IsKoalaPrg). Mirrors LoadAndLaunchOpenedFile:
-// one transfer of its 10001 picture bytes to $2000 and KOAPLUGIN.PRG to $4800,
-// both read from the card during the burst. Afterwards the firmware listens
-// for the plugin: a key on the picture asks for the menu with
+// workingFile holds a Koala PRG (IsKoalaPrg). One burst carries its 10001
+// picture bytes to $2000 and KOAPLUGIN.PRG to $4800, both read from the card
+// on the way. Afterwards the firmware listens for the plugin: a key on the
+// picture asks for the menu with
 // COMMAND_EXIT_TO_MENU.
 void CartApi::HandleKoalaInvokeFromOpenFile() {
   const uint16_t KOA_LOAD_ADDR = 0x2000;
@@ -829,34 +864,21 @@ void CartApi::HandleKoalaInvokeFromOpenFile() {
   dirFunc.CloseDirHandle();  // not held open through the launch burst
   HandleResponse(SUCCESSFUL, 0);
   cartInterface.EndListening();
-  cartInterface.ResetIndex();
-  cartInterface.EnableCartridge();
-  cartInterface.ResetC64();
-  delay(200);
-
+  StartBurst(200, KOA_PLUGIN_ADDR, KOA_LOAD_ADDR, transferLength, TYPE_STANDARD_PRG);
   LOG_TRACE(TRACE_LAUNCH_BURST);
-  noInterrupts();
-  SendHeader(KOA_PLUGIN_ADDR, KOA_LOAD_ADDR, transferLength, TYPE_STANDARD_PRG);
-  SendLoaderStub();
-
   bool sent = TransmitFileBytes(workingFile, KOA_PAYLOAD_SIZE, buf, BUF_SIZE);
   if (sent) {
     TransmitZeroBytes(KOA_GAP_SIZE);
     sent = TransmitFileBytes(pluginFile, pluginPayloadSize, buf, BUF_SIZE);
   }
+  sent = EndBurst(sent, transferLength);
+  pluginFile.close();
   if (!sent) {
-    pluginFile.close();
     AbortLaunch();
     return;
   }
-  TransmitZeroBytes((uint8_t)-transferLength);  // the rest of the last page
-  interrupts();
-
-  delayMicroseconds(30);
-  pluginFile.close();
-  workingFile.close();
-  cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_LAUNCH_DONE);
+  workingFile.close();
 
   LOGI(SYS, "KOA launched");
   // KOAPLUGIN.PRG opens a session only when a key is pressed, long after
@@ -1422,46 +1444,31 @@ bool CartApi::SendMenuImage(uint8_t bootError) {
   if (!bootError && !workingFile.seek(2)) return false;
   const uint16_t load = bootError ? pgm_read_word(bootErrorData) : 0x0801;
 
-  cartInterface.EnableCartridge();
-  cartInterface.ResetC64();
-
-  delay(300);
-
   // The menu shows its title picture once after power-up, not on every
   // return: the header's last byte tells it (ZP_MENU_TITLE_SHOWN).
   static bool titleShown = false;
   const uint16_t transferLength = length - 2;
-  SendHeader(load, load, transferLength, TYPE_MENU, titleShown);
-  cartInterface.ResetIndex();
-  SendLoaderStub();
-
+  StartBurst(300, load, load, transferLength, TYPE_MENU, titleShown);
   LOG_TRACE(TRACE_MENU_BURST);
-  noInterrupts();
+  bool sent = true;
   if (bootError) {
     for (uint16_t i = 2; i < length; ++i) {
       const uint16_t at = i - BOOT_ERROR_PATCH_OFFSET;
       cartInterface.TransmitByteFast(at < sizeof(patch) ? patch[at] : pgm_read_byte(bootErrorData + i));
     }
-  } else if (!TransmitFileBytes(workingFile, transferLength, sharedBuf.ni, 128)) {
-    cartInterface.ResetLow();
-    interrupts();
-    return false;
+  } else {
+    sent = TransmitFileBytes(workingFile, transferLength, sharedBuf.ni, 128);
   }
-  TransmitZeroBytes((uint8_t)-transferLength);
-  interrupts();
+  if (!EndBurst(sent, transferLength)) return false;
   if (!bootError) titleShown = true;
-
-  delayMicroseconds(30);
-  cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_MENU_DONE);
   LOGIV(SYS, "image %u B", length);
   return true;
 }
 
-// Hold RESET before hiding ROML: a partial PRG/CRT/KOA must never run.
+// A launch that failed after SUCCESSFUL: the menu is gone, so only the error
+// screen can tell.
 void CartApi::AbortLaunch() {
-  cartInterface.ResetLow();
-  interrupts();
   LOGEV(SD, "Launch read err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
   workingFile.close();
   TransferBootError(BOOT_ERR_READ);
@@ -1488,27 +1495,12 @@ void CartApi::LoadAndLaunchOpenedFile(const char* selectedFileName, bool expectP
   (void)selectedFileName;  // only used by logging builds
   LOGIV(SYS, "launch %s %u B", selectedFileName, length + dataAt);
 
-  cartInterface.ResetIndex();
-  cartInterface.EnableCartridge();
-  cartInterface.ResetC64();
-  delay(200);
-
+  StartBurst(200, load, load, length, crt ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG);
   LOG_TRACE(TRACE_LAUNCH_BURST);
-  noInterrupts();
-  SendHeader(load, load, length, crt ? TYPE_CARTRIDGE : TYPE_STANDARD_PRG);
-  SendLoaderStub();
-  if (!TransmitFileBytes(workingFile, length, buf, BUF_SIZE)) {
+  if (!EndBurst(TransmitFileBytes(workingFile, length, buf, BUF_SIZE), length)) {
     AbortLaunch();
     return;
   }
-  TransmitZeroBytes((uint8_t)-length);  // the rest of the last page
-  interrupts();
-
-  // The C64 left the ROML for the launcher in the cassette buffer about
-  // 60 us after the last NMI. Hide the ROML before the launcher looks for
-  // CBM80 at $8004 or the program reads $8000-$9FFF.
-  delayMicroseconds(30);
-  cartInterface.DisableCartridge();
   LOG_TRACE(TRACE_LAUNCH_DONE);
   workingFile.close();
 

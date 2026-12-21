@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-21. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 24628 / 32768 B (75%, 8140 B free) | 1452 / 2048 B (596 B free) |
-| debug | 28050 / 32768 B (85%, 4718 B free) | 1462 / 2048 B (586 B free) |
+| release | 24562 / 32768 B (75%, 8206 B free) | 1452 / 2048 B (596 B free) |
+| debug | 27998 / 32768 B (85%, 4770 B free) | 1462 / 2048 B (586 B free) |
 
 Dead code went on 2026-12-21: commands no C64 program sends, unused library
 routines and macros, the menu's old start-up code. Not yet run on the C64; flash
@@ -28,7 +28,7 @@ hardware: a 16-bit or 44.1 kHz WAV, a WAV with tags, an old CVD.
 
 The [PC harness](../Tools/harness/README.md) runs 32 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 198 B in release and 192 B in debug. The latest
+was 199 B in release and 192 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.

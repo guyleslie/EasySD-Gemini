@@ -101,7 +101,7 @@ Current firmware behavior from source:
 - After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
 
 ### PRG File Loading (ROML loader + RAM launcher)
-Every `.PRG` started from the menu, the menu itself and the plugins take the same path (`LoadAndLaunchOpenedFile()`, `SendMenuImage()`):
+Every `.PRG` started from the menu, the menu itself and the plugins take the same path (`LoadAndLaunchOpenedFile()`, `SendMenuImage()`, both through `StartBurst()` and `EndBurst()`):
 1. `CheckLaunchable()` runs before the firmware answers `SUCCESSFUL`; a refusal leaves the menu up with the reason on the status line. A PRG needs at least one data byte, a load address at or above the launcher's end (`$033C + stub_len`), and a zero-padded last page that ends by `$FFFF`: the loader writes whole 256-byte pages while its NMI vector (`$0318`) and the launcher are live. A plugin that fails the check is reported as `PLUGIN_DAMAGED`.
 2. The AVR resets the C64 into the ROML loader (`IRQLoader.65s`, burned into the EPROM: changing it means a new EPROM), waits 200 ms (300 ms for the menu), then sends by NMI a 10-byte header (launch address, page count, start, end, type, NMI routine), the 256-byte launcher (`LoaderStub.65s`, padded with spaces, to `$033C`), then whole pages from the load address.
 3. The launcher sets `$2D`, `$2F` and `$AE` to the end address, restores the NMI and IRQ vectors, `$01=$37`, the display and device 8, then:
@@ -159,7 +159,7 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 24628 B in release and 28050 B in debug out of 32768 B.
+- Flash usage is 24562 B in release and 27998 B in debug out of 32768 B.
 - Static SRAM usage is 1452 B in release and 1462 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
