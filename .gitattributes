@@ -1,0 +1,11 @@
+# LF in the repository and in the working tree, so an editor or script that
+# changes line endings does not show up as a rewritten file.
+* text=auto eol=lf
+
+# cmd.exe needs CRLF.
+*.bat text eol=crlf
+
+*.bin binary
+*.png binary
+*.jpg binary
+EasySD/Plugins/WavPlayer/screen binary
