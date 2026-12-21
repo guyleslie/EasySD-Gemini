@@ -1,13 +1,14 @@
 ; KOALA displayer plugin.
 ; Runtime contract: the firmware loads a Koala PRG's 10001 picture bytes to
-; $2000 and this PRG to $C000 in one transfer, then starts it at $C000.
+; $2000 and this PRG to $4800 in one transfer, then starts it at $4800. The
+; address is also in HandleKoalaInvokeFromOpenFile (CartApi.cpp).
 ; It listens for a plugin session afterwards: RUN/STOP, SPACE or RETURN on
 ; the picture asks for the menu (COMMAND_EXIT_TO_MENU), which resets the C64
 ; into it like a short SEL.
 
 .enc "screen"
 
-	*=$C000
+	*=$4800
 	JMP MAIN
 
 MAIN
@@ -45,8 +46,7 @@ SCREENRAM = $0400
 VIEWKOALA
 	JSR FORCEIO
 
-	LDA #$0B
-	STA $D011
+	JSR PROT_HideDisplay		; or the screen RAM shows up as characters
 	LDA #$00
 	STA $D020
 
@@ -83,6 +83,7 @@ LOOPTRANSFER
 	STA $D018
 	LDA #$D8
 	STA $D016
+	JSR PROT_WaitBorder
 	LDA #$3B
 	STA $D011
 	RTS
@@ -99,7 +100,7 @@ EXITKEY_WORK
 
 KOA_CODE_END
 
-; The firmware sends at most $1000 bytes: $C000-$CFFF, below the I/O area.
-.if KOA_CODE_END > $D000
-	.error "KOAPLUGIN.PRG runs into $D000"
+; The firmware sends at most $1000 bytes (KOA_PLUGIN_MAX in CartApi.cpp).
+.if KOA_CODE_END > $5800
+	.error "KOAPLUGIN.PRG is longer than the firmware sends"
 .endif

@@ -72,8 +72,15 @@ static bool serviceSelReleased() {
   return selStableReleased;
 }
 
+// SdFat repeats CMD0 for 2 s before it gives up with this error: nothing in
+// the socket answers. After a SEL press the C64 is waiting for the error
+// screen, and the next press tries again anyway.
+static bool noCardAnswered() {
+  return sd.sdErrorCode() == SD_CARD_ERROR_CMD0;
+}
+
 // Cold Boot SD Initialization with Retry Logic
-bool initSD() {
+bool initSD(bool afterSel) {
   const uint8_t SD_RETRY_COUNT = 3;
   const uint16_t SD_RETRY_DELAY_MS = 200;
 
@@ -82,6 +89,7 @@ bool initSD() {
       delay(50);  // Let card stabilize after init
       return true;
     }
+    if (afterSel && noCardAnswered()) break;
 
     if (retry < SD_RETRY_COUNT - 1) {
       delay(SD_RETRY_DELAY_MS);
@@ -96,7 +104,7 @@ static bool ensureRuntimeReady() {
     return true;
   }
 
-  bool sdSuccess = initSD();
+  bool sdSuccess = initSD(true);
   printSDStatus(sdSuccess);
   if (!sdSuccess) {
     return false;
@@ -107,7 +115,7 @@ static bool ensureRuntimeReady() {
   return true;
 }
 
-// SD error recovery: reinitialize card + resync dirFunc
+// SD error recovery: reinitialize card, then open the root, page 1
 // Call this after any SD error (write timeout, etc.) to restore working state.
 // Critical for C64 service: the C64 can't know the SD is in a bad state.
 bool recoverSD() {
@@ -116,12 +124,12 @@ bool recoverSD() {
   if (!sd.begin(chipSelect, SPI_FULL_SPEED)) {
     // Retry after longer delay
     delay(200);
-    if (!sd.begin(chipSelect, SPI_FULL_SPEED)) {
+    if (noCardAnswered() || !sd.begin(chipSelect, SPI_FULL_SPEED)) {
       LOGEV(SD, "SD recover FAIL err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
       return false;
     }
   }
-  dirFunc.ForceReset();
+  cartApi.Init();
   return true;
 }
 
@@ -169,7 +177,7 @@ void setup() {
   // before accepting SPI commands. C64 boots to BASIC in parallel during this wait.
   delay(300);
 
-  bool sdOk = initSD();
+  bool sdOk = initSD(false);
   printSDStatus(sdOk);
 
   if (sdOk) {

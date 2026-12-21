@@ -136,6 +136,8 @@ export class C64 {
     this.armsid = false;
     this.armsidOpen = false;
     this.portB = [];        // [cycle, value] for every CIA2 port B write
+    this.onPicture = null;  // called with every text picture the VIC shows
+    this.picture = null;
     this.reset();
   }
 
@@ -167,12 +169,35 @@ export class C64 {
     return this.badlines && this.denFrame && line >= 0x30 && line <= 0xf7 && (line & 7) === (this.io[0x11] & 7);
   }
 
+  // Text mode in VIC bank 0 with YSCROLL 3: what reaches the screen. The 25
+  // rows are taken when their badline fetches them, so a picture the CPU
+  // changes halfway comes out mixed. DEN set only after line $30 opens the
+  // border at line 51 without a badline: the VIC repeats the byte at $3FFF.
+  textRow(row) {
+    const at = 0x400 + row * 40;
+    return Buffer.concat([this.ram.subarray(at, at + 40), this.io.subarray(0x400 + at, 0x428 + at),
+      Buffer.from([this.io[0x18], this.io[0x21] & 15])]);
+  }
+
+  watchPicture(line) {
+    if (line === 51) this.picture = this.io[0x11] & 0x10 ? { idle: !this.denFrame, rows: [] } : null;
+    if (!this.picture || line < 51) return;
+    if (line < 251) {
+      if ((line - 51) % 8 === 0) this.picture.rows.push(this.textRow((line - 51) / 8));
+    } else {
+      const picture = this.picture;
+      this.picture = null;
+      this.onPicture(picture);
+    }
+  }
+
   tick() {
     const x = ++this.cycle % LINE;
     const line = this.raster;
     let changed = false;
     if (x === 0) {
       if (line === 0) this.denFrame = false;
+      if (this.onPicture) this.watchPicture(line);
       if (line === this.rasterCompare) {
         this.vicIrq |= 1;
         changed = true;

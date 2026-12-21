@@ -548,12 +548,33 @@ PROT_DisableDisplay
 	
 
 	RTS
+
+;-----------------------------------------
+; The VIC takes DEN over once a picture, in line $30: a picture that has begun
+; stays up after PROT_DisableDisplay, and whatever is drawn then shows half
+; done. PROT_HideDisplay returns when the last picture is over.
+; Registers In : None
+; Registers Used : A
+;-----------------------------------------
+PROT_HideDisplay
+	JSR PROT_DisableDisplay
+
+; Wait for the border below the picture: raster line 256 or later. From there
+; it is at least 51 lines (3200 cycles) to the next picture.
+; Registers Used : None
+PROT_WaitBorder
+	BIT VIC_CONTROL_1		; bit 7 = raster bit 8
+	BPL PROT_WaitBorder
+	RTS
 	
 ;-----------------------------------------
 ; Registers In : None
 ; Registers Used : A
 ;-----------------------------------------	
+; Not in lines $31-$33: DEN set there opens the border without a character
+; row fetched, a picture full of the byte at $3FFF.
 PROT_EnableDisplay
+	JSR PROT_WaitBorder
 	LDA VIC_CONTROL_1
 	ORA #VIC_DEN
 	STA VIC_CONTROL_1	

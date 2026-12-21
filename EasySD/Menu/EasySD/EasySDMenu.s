@@ -11,6 +11,13 @@
 ; --- Menu Constants ---
 DIRLOAD_PAGES    = 3
 DIRLOAD_TOTAL_BYTES = DIRLOAD_PAGES * 256
+DIR_SENT_PAGE    = DIRLOAD + DIRLOAD_TOTAL_BYTES - 2	; the page the firmware sent
+DIR_SENT_ROW     = DIRLOAD + DIRLOAD_TOTAL_BYTES - 1	; and the row for the cursor
+
+; The cursor row and LIST_SUM + row, in RAM that a C64 reset and the next
+; menu's transfer leave alone (see KEPT_ROW_OR_SENT).
+KEPT_ROW         = $37FD
+KEPT_CHECK       = $37FE
 
 ; --- Menu Zero Page Variables (User range $FB-$FE) ---
 NAMELOW          = $FB
@@ -69,13 +76,17 @@ MENU_START
 	LDX #$FB
 	TXS
 	JSR PREINIT
+	; Everything is drawn with the display off and shown when it is
+	; finished. The launcher has just turned the display on.
+	JSR PROT_HideDisplay
 
 	LDA ZP_MENU_TITLE_SHOWN		; the title only once after power-up
 	BNE _title_done
 	JSR DISPLAYPETGRAPHICS
+	JSR PROT_EnableDisplay
 	DELAYFRAMES 75
+	JSR PROT_HideDisplay
 _title_done
-	JSR PROT_DisableDisplay
 	JSR LOAD_CUSTOM_CHARSET		; copy custom charset to $3800, then update $D018
 	JSR DISPLAYSCREENGRAPHICS
 	LDA #$80
@@ -97,7 +108,7 @@ _title_done
 	
 	LDY #$00		
 	LDX #MAXDIRITEMS
-	LDA CURPAGEINDEX
+	LDA #DIR_PAGE_LAST		; open where the menu was left
 	
 	JSR PROT_ReadDirectory
 	BCC _dir_ok
@@ -105,11 +116,11 @@ _title_done
 	LDX #<MSG_SD_READ_ERR
 	LDY #>MSG_SD_READ_ERR
 	JSR STATUS_LINE
-	JSR PROT_EnableDisplay
 	JMP _after_mem_status
 _dir_ok
 	JSR SHOW_MEMORY_STATUS
 _after_mem_status
+	JSR PROT_EnableDisplay
 
 ;Start of main loop
 INPUT_GET
@@ -160,8 +171,7 @@ UP
 	; --- at top of page (X=0) ---
 	LDA CURPAGEINDEX		; on first page?
 	BEQ UP_STOP			; yes → stop
-	; has previous page → clear arrow, set flag, load prev page
-	JSR CLEARARROW			; clear row 0
+	; has previous page → set flag, load prev page
 	LDA #1
 	STA CURSOR_GOTO_LAST		; signal NEWCONTENT: cursor to last item
 	JMP EXECPREV
@@ -189,9 +199,7 @@ DOWN
 	ADC #1
 	CMP PAGECOUNT			; CURPAGEINDEX+1 >= PAGECOUNT?
 	BCS DOWN_STOP			; yes → last page, stop
-	; has next page → clear arrow and load next page (cursor to row 0)
-	JSR GETCURRENTROW		; restore X = old row (CURRENTROW unchanged)
-	JSR CLEARARROW
+	; has next page → load it (cursor to row 0)
 	JMP NEXTPAGE
 DOWN_STOP
 	JMP INPUT_GET			; last page last item: stop
@@ -214,8 +222,7 @@ NEXTPAGE
 	JMP INPUT_GET
 EXECNEXT
 	INC CURPAGEINDEX	
-	JSR PROT_DisableDisplay
-	JMP DOREADDIRECTORY
+	JMP CHANGEPAGE
 	
 PREVPAGE  	  	  	
 	JSR STATUS_CLEAR
@@ -224,8 +231,10 @@ PREVPAGE
   	JMP INPUT_GET 
 EXECPREV
 	DEC CURPAGEINDEX
-	JSR PROT_DisableDisplay	
-	JMP DOREADDIRECTORY
+CHANGEPAGE				; same directory: the header stays
+	JSR PROT_HideDisplay
+	JSR DOREADDIRECTORY
+	JMP NEWCONTENT
 	
 ENTER  	  
 
@@ -235,7 +244,7 @@ ENTER
 	JSR GETCURRENTROW
 	JSR ISDIRECTORY
 	BNE NODIRECTORY
-	JSR PROT_DisableDisplay
+	JSR PROT_HideDisplay
 	JMP ENTERDIR
 
 ; ------------------------------------------------------------
@@ -294,17 +303,18 @@ _gcp_copy
 ;   Requests the formatted status string from the Arduino:
 ;   "   MCU SRAM:<bytes>B C64 STK:".
 ;   The C64 appends its live TSX stack headroom as "<bytes>B FREE".
+;   Call with the display off: an NMI page receive is only stable without
+;   badlines.
 ; ------------------------------------------------------------
 SHOW_MEMORY_STATUS
 	LDA #<PLUGIN_HEADER
 	STA ZP_IRQ_API_DATA_LO
 	LDA #>PLUGIN_HEADER
 	STA ZP_IRQ_API_DATA_HI
-	JSR PROT_DisableDisplay		; NMI page receive is only stable with display off
 	LDA #COMMAND_GET_MEMORY_STATUS
 	JSR PROT_Send
 	JSR PROT_WaitProcessing
-	BPL _sms_enable_done
+	BPL _sms_done
 	LDA #$01
 	STA ZP_IRQ_API_DATA_LENGTH
 	LDY #$00
@@ -312,16 +322,12 @@ SHOW_MEMORY_STATUS
 	TSX				; C64 stack headroom at the display point
 	TXA
 	JSR APPEND_STACK_HEADROOM
-	JSR PROT_EnableDisplay
 	LDA #$0B			; dark grey labels/delimiters
 	LDX #<PLUGIN_HEADER
 	LDY #>PLUGIN_HEADER
 	JSR STATUS_LINE
 	JSR STATUS_MEMORY_COLORS
 _sms_done
-	RTS
-_sms_enable_done
-	JSR PROT_EnableDisplay
 	RTS
 
 ; Append a fixed-width decimal stack headroom and "B FREE\0" to PLUGIN_HEADER.
@@ -495,7 +501,11 @@ ENTERDIR
 	LDA #0
 	STA CURPAGEINDEX
 	DELAYFRAMES 2
-	; Read directory
+	JSR DOREADDIRECTORY
+	JSR PRINTDIRHEADER
+	JMP NEWCONTENT
+
+; Read page CURPAGEINDEX into DIRLOAD. Display off.
 DOREADDIRECTORY	
 	LDA #<DIRLOAD
 	STA ZP_IRQ_API_DATA_LO
@@ -513,8 +523,51 @@ DOREADDIRECTORY
 	LDY #>MSG_SD_READ_ERR
 	JSR STATUS_LINE
 _dirNC_ok
-	
-	JMP NEWCONTENT
+	; fall through
+
+; Sum up the page read last: 16 bits, all of DIRLOAD but the last byte of
+; each 256, so without DIR_SENT_ROW. ~8 ms.
+SUM_LIST
+	LDA #0
+	TAY
+	LDX #$FF
+_sl_loop
+	CLC
+	ADC DIRLOAD-1,X
+	BCC +
+	INY
+	CLC
++	ADC DIRLOAD+255,X
+	BCC +
+	INY
+	CLC
++	ADC DIRLOAD+511,X
+	BCC +
+	INY
++	DEX
+	BNE _sl_loop
+	STA LIST_SUM
+	STY LIST_SUM+1
+	RTS
+
+; The firmware learns the cursor row from a launch only. After a SEL in the
+; menu the row kept in RAM is the right one; it counts if it was kept with
+; the same list. Output: X = row for the cursor, Changed: A
+KEPT_ROW_OR_SENT
+	LDX DIR_SENT_ROW
+	LDA KEPT_ROW
+	CMP CURPAGEITEMS
+	BCS _kr_sent
+	CLC
+	ADC LIST_SUM
+	CMP KEPT_CHECK
+	BNE _kr_sent
+	LDA LIST_SUM+1
+	CMP KEPT_CHECK+1
+	BNE _kr_sent
+	LDX KEPT_ROW
+_kr_sent
+	RTS
 	
 	
 CHANGEDIRFAIL
@@ -559,7 +612,7 @@ PLUGIN
 PLUGIN_PRG_PATH
 	; Ask for the complete name of this row. The launch wipes PATHBUFFER
 	; but the RAM under the KERNAL survives for LOADMEDIAPATH.
-	JSR PROT_DisableDisplay
+	JSR PROT_HideDisplay
 	LDA #COMMAND_GET_MEDIA_PATH
 	JSR PROT_Send
 	LDA CURPAGEINDEX
@@ -588,7 +641,6 @@ UNKNOWNFILE
 	LDX #<MSG_UNSUPPORTED_FILE
 	LDY #>MSG_UNSUPPORTED_FILE
 	JSR STATUS_LINE
-	JSR PROT_EnableDisplay
 	JMP INPUT_GET
 
 PROGRAM
@@ -751,8 +803,11 @@ STATUS_LINE
 	PLA				; restore color
 	JMP SL_COLOR
 
-; Clear bottom status text area, preserving the frame columns.
+; Clear bottom status text area, preserving the frame columns. Every key
+; handler starts here, in the border below the picture: what it draws next,
+; the cursor in its new row, is done before the beam is back.
 STATUS_CLEAR
+	JSR PROT_WaitBorder
 	LDY #$03
 	LDA #$20
 _sclr_loop
@@ -762,8 +817,9 @@ _sclr_loop
 	BNE _sclr_loop
 	RTS
 
-; Blank screen/color RAM before hiding the display for a real launch.
+; Hide the display and blank screen/color RAM for a launch.
 PREPARE_LAUNCH_DISPLAY
+	JSR PROT_HideDisplay
 	LDX #$00
 	LDA #$20
 _pld_screen
@@ -782,16 +838,11 @@ _pld_color
 	STA $DB00, X
 	INX
 	BNE _pld_color
-	JMP PROT_DisableDisplay
+	RTS
 
 NEWCONTENT
-; Update the screen with the new content got from micro
-
-	JSR PROT_EnableDisplay
-	JSR GETCURRENTROW
-	JSR CLEARARROW
-	JSR PRINTDIRHEADER	; 1. directory header row
-	JSR PRINTPAGE		; 2. filenames + decorations + scroll indicators
+; Draw the page just read, with the display still off, then show it.
+	JSR PRINTPAGE		; filenames + decorations + scroll indicators
 	LDA CURSOR_GOTO_LAST	; cursor to last item? (UP across page boundary)
 	BEQ _nc_first
 	LDA #0
@@ -805,25 +856,23 @@ _nc_first
 _nc_setcursor
 	JSR SETCURRENTROWHEAD
 	JSR SETARROW
+	JSR PROT_EnableDisplay
 
 	CLI
 	JMP INPUT_GET
-  	
-	RTS	
 
 DIRREAD
-;	LDA #$02
-;	STA BORDER
-
-;	DELAYFRAMES 10
-	; Drawn with the display still off: the header reads the path, which
-	; must not come in with badlines (PROT_GetCurrentPath).
+	; The first page of a new menu: the firmware chose it, where the last
+	; menu was left. Drawn with the display still off: the header reads the
+	; path, which must not come in with badlines (PROT_GetCurrentPath).
+	LDA DIR_SENT_PAGE
+	STA CURPAGEINDEX
 	JSR PRINTDIRHEADER	; 1. directory header row
 	JSR PRINTPAGE		; 2. filenames + decorations
-	LDX #$00		;Puts the selector
-	JSR SETCURRENTROWHEAD	;to the first entry in the
-	JSR SETARROW		;list
-	JSR PROT_EnableDisplay
+	JSR SUM_LIST
+	JSR KEPT_ROW_OR_SENT	; 3. the cursor
+	JSR SETCURRENTROWHEAD
+	JSR SETARROW
 	CLC
 	RTS
 
@@ -855,6 +904,13 @@ ISDIRECTORY
 	RTS
 			
 SETARROW 	; Input : X (current row), Changed : A, Y, NAMELOW, NAMEHIGH
+	STX KEPT_ROW		; for the next menu
+	TXA
+	CLC
+	ADC LIST_SUM
+	STA KEPT_CHECK
+	LDA LIST_SUM+1
+	STA KEPT_CHECK+1
 	; Pre-compute screen/color COLHIGH for fast swapping
 	LDA COLHIGH
 	PHA			; Save original for restore at end
@@ -1684,10 +1740,6 @@ _pdh_col
 ; of truth for the current path. C64 queries via PROT_GetCurrentPath.
 	
 DISPLAYPETGRAPHICS
-	; set to 25 line text mode and turn on the screen
-	lda #$1B
-	sta $D011
-
 	LDA CHARDATA
 	STA $D020
 	LDA CHARDATA+1
@@ -1801,6 +1853,7 @@ DISPLAYSCREENGRAPHICS
 	
 COMMANDARG  .BYTE 0, 0, 0, 0
 CURRENTROW	.BYTE 0
+LIST_SUM	.WORD 0		; of the page in DIRLOAD (SUM_LIST)
 LAUNCH_ROW	.BYTE 0		; LAUNCH_FAILED: cursor row of the refused entry
 LAUNCH_ERROR	.BYTE 0		; LAUNCH_FAILED / SHOW_ERROR: error code
 CURSOR_GOTO_LAST .BYTE 0	; 1 = place cursor at last item after page load (UP across page boundary)
@@ -1843,9 +1896,9 @@ CURPAGEITEMS	.BYTE 0
 PAGECOUNT		.BYTE 0
 GAMELIST
 DIRLOAD = GAMELIST - 2
-; PROT_ReceiveFragment writes whole 256-byte pages starting at DIRLOAD.
-; With 6 pages requested, the receive area must be 1536 bytes total including
-; the 2-byte CURPAGEITEMS/PAGECOUNT header at DIRLOAD.
+; PROT_ReceiveFragment writes DIRLOAD_PAGES whole pages starting at DIRLOAD:
+; the 2-byte CURPAGEITEMS/PAGECOUNT header, 21 entries of 32 bytes, zeros and
+; DIR_SENT_PAGE/DIR_SENT_ROW in the last two bytes.
 ; PROT_ReadDirectory fills this from SD card via the Arduino.
 	.FILL (DIRLOAD_TOTAL_BYTES - 2), 0
 
@@ -1979,10 +2032,11 @@ MSG_ERR_CRT
 PLUGIN_HEADER
 	.FILL 256
 
-; Scroll rate limiter: ~100ms busy-wait (PAL ~985kHz: 80 × 250 × 5 = 100000 cycles).
+; Scroll rate limiter: ~88 ms busy-wait (PAL ~985kHz: 70 × 250 × 5 = 87500 cycles);
+; STATUS_CLEAR waits out the rest of 100 ms.
 ; Called after UP/DOWN single-row scroll to limit continuous-scroll to ~10 rows/sec.
 SCROLL_DELAY
-	LDX #80
+	LDX #70
 _sd_outer
 	LDY #250
 _sd_inner
@@ -1998,5 +2052,6 @@ CUSTOM_CHARSET
 	.binary "mixed case chars.bin"
 MENU_END
 	.cerror * > $3800, "menu overlaps the charset copy at $3800"
+	.cerror * + 255 > KEPT_ROW, "the menu's transfer, whole pages, overwrites KEPT_ROW"
 
 	

@@ -43,7 +43,6 @@ class DirFunction {
     // mutable.  No internal copy — saves 64 bytes of stack per call.
     bool NavigateToPath(char* absPath);
     const char* GetCurrentPath() const;
-    void ForceReset();
     void CloseDirHandle();
 
     // Resolve a (possibly LFN) basename to its 8.3 short filename (SFN).

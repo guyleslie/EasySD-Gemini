@@ -54,6 +54,7 @@
 #define COMMAND_GET_INFO_FOR_FILE    8
 #define COMMAND_GET_PATH             9
 #define COMMAND_READ_DIR            10
+#define DIR_PAGE_LAST             0xFF  // READ_DIR page: where the menu was left
 #define COMMAND_CHANGE_DIR          11
 #define COMMAND_DELETE_DIR          12
 #define COMMAND_CREATE_DIR          13

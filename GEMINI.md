@@ -6,7 +6,7 @@ constraints that are not obvious from the code. Always check the code itself —
 
 - **Current Version**: Post-v3.1.3 / v0.5-era firmware baseline (BASIC-first cold boot, PCB v3, 2026-04-18)
 - **Current stable hardware baseline**: boot to BASIC ✅, SEL -> menu ✅, directory navigation ✅, PRG loading ✅
-- **Current plugin status note**: WavPlayer and CvdPlayer fell through to `READY.` on real hardware. The PC harness traced it to the plugin session handshake, the WavPlayer IRQ vector and the IO2 stream exit (`docs/NEXT_STEPS.md` section 2b); the fixes pass in the harness and still need a hardware run. KoalaDisplayer works. PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
+- **Current plugin status note**: WavPlayer, CvdPlayer and KoalaDisplayer work on real hardware (2026-12-20). PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
 
 ---
 
@@ -37,7 +37,7 @@ Most plugins only need `CartLibStream.s`. Do NOT include multiple levels — it 
 All CartLib function names use `PROT_` prefix (renamed from `IRQ_` in Sprint 16):
 - `PROT_ExitToMenu`, `PROT_StartTalking`, `PROT_EndTalking`
 - `PROT_OpenFile`, `PROT_CloseFile`, `PROT_GetInfoForFile`
-- `PROT_DisableDisplay`, `PROT_EnableDisplay`
+- `PROT_DisableDisplay`, `PROT_HideDisplay` (also waits until the last picture is over: use it before drawing), `PROT_EnableDisplay`, `PROT_WaitBorder`
 - ZP variables (`ZP_IRQ_*`) and `ROM_IRQ_HANDLER` intentionally kept with `IRQ_` prefix — they are NOT CartLib functions
 
 ### 4. Zero Page Usage — Single Source of Truth: `CartZpMap.inc`
@@ -110,7 +110,7 @@ Current firmware behavior from source:
 - Cold boot is IRQHack64-style: `IOSetup()` drives `/RESET` HIGH from the start (no AVR-held reset). The C64 cold-boots to BASIC on its own ~50 ms RC reset; AVR runs `delay(300)` + SD init + `cartApi.Init()` in parallel. By the time the user can press SEL, runtime is ready.
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
 - `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
-- A short SEL opens the menu in the directory of the last launch: `TransferMenu()` calls `dirFunc.Reopen()`, which walks there again from the root, and falls back to the root if it can no longer be entered. A card that `recoverSD()` initialized again starts at the root.
+- A short SEL opens the menu in the directory of the last launch: `TransferMenu()` calls `dirFunc.Reopen()`, which walks there again from the root, and falls back to the root if it can no longer be entered. A card that `recoverSD()` initialized again starts at the root. The menu asks for page `DIR_PAGE_LAST` and gets the page it was left on, with the cursor row in the last byte of the answer.
 - The menu shows its title picture only on the first start after power-up: the last byte of the transfer header (`ZP_MENU_TITLE_SHOWN`, `$72`) is 1 on every later one.
 - After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
 
@@ -171,8 +171,8 @@ COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PAT
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27684 B in release and 31346 B in debug out of 32768 B.
-- Static SRAM usage is 1471 B in release and 1481 B in debug out of 2048 B.
+- Flash usage is 27844 B in release and 31516 B in debug out of 32768 B.
+- Static SRAM usage is 1473 B in release and 1483 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
 
@@ -212,7 +212,7 @@ f.close();
 dirFunc.CloseDirHandle();
 delay(50);
 sd.begin(chipSelect, SPI_FULL_SPEED);
-dirFunc.ForceReset();
+cartApi.Init();   // root directory, page cache and menu position
 ```
 
 **LFN → SFN resolution (CRITICAL, 2026-05-10)**: SdFat 2.x intermittently

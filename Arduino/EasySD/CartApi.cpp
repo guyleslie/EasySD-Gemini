@@ -47,12 +47,18 @@ static uint8_t s_pageSize;
 static Boundary& boundary(uint8_t page) { return s_boundaries[page % 16]; }
 static uint8_t  s_pageEntryCount = 0;
 static uint8_t  s_pageEntryPage = 0xFF;
+// Where the menu was left: the page it read last and the row it launched
+// there. The next menu asks for page DIR_PAGE_LAST and opens on them.
+static uint8_t  s_menuPage, s_menuRow;
 // During command handling the stream buffer is idle. Leave args[0..129]
 // intact, even when walking a path. CRT validation uses bytes 194..273.
 static char* const pathScratch = (char*)sharedBuf.ni + 130;
 static char* const s_sfnBuf = (char*)sharedBuf.ni + 274;
 
+// Another directory, or this one changed: no boundary, row or menu position
+// of the old one holds any more.
 static void InvalidatePageEntryCache() {
+  s_menuPage = s_menuRow = 0;
   s_pageEntryCount = 0;
   s_pageEntryPage = 0xFF;
   memset(s_boundaries, 0, sizeof(s_boundaries));
@@ -393,6 +399,7 @@ void CartApi::HandleDeleteFile() {
     return;
   }
   if (sd.remove(s_sfnBuf)) {
+    InvalidatePageEntryCache();
     HandleResponse(SUCCESSFUL, 1);
   } else {
     HandleResponse(FILE_DELETION_FAILED, 0);
@@ -467,8 +474,11 @@ void CartApi::HandleGetInfoForFile() {
 
 // The menu transports just 31 display bytes per row. Resolve selections
 // through the same sorted page as PRG launches, including equal previews.
-static bool CachedRow(uint8_t page, uint8_t row) {
-  return page == s_pageEntryPage && row < s_pageEntryCount;
+// A row the menu chose on the page it read last.
+static bool SelectRow(uint8_t page, uint8_t row) {
+  if (page != s_pageEntryPage || row >= s_pageEntryCount) return false;
+  s_menuRow = row;
+  return true;
 }
 
 void CartApi::HandleGetPath(bool media) {
@@ -476,7 +486,7 @@ void CartApi::HandleGetPath(bool media) {
   if (media) {
     if (!GetArgumentsStatic(2)) return;
     const uint8_t page = Arguments[0], row = Arguments[1];
-    if (!CachedRow(page, row) || s_pageRows[row] == INVALID_DIR_IDX) {
+    if (!SelectRow(page, row) || s_pageRows[row] == INVALID_DIR_IDX) {
       HandleResponse(INVALID_ARGUMENT, 1);
       return;
     }
@@ -577,12 +587,24 @@ void CartApi::HandleReadDirectory() {
   // Copy args to locals before sharedBuf is repurposed for the sort buffer.
   const uint8_t numberOfEntries = Arguments[0];
   const uint8_t dataLength      = Arguments[1];
-  const uint8_t startPage       = Arguments[2];
+  uint8_t startPage             = Arguments[2];
+  uint8_t startRow              = 0;
+
+  if (startPage == DIR_PAGE_LAST) {
+    // A new menu opens where the last one was left, or on the first page if
+    // the directory has become shorter since.
+    startPage = 0;
+    if ((uint16_t)s_menuPage * numberOfEntries + s_menuRow < dirFunc.GetCount()) {
+      startPage = s_menuPage;
+      startRow = s_menuRow;
+    }
+  }
 
   LOGIV(DIR, "RD pg=%u cnt=%u", startPage, dirFunc.GetCount());
 
+  // The two bytes after the entries: the page and the cursor row.
   if (!numberOfEntries || numberOfEntries > PAGE_ROWS ||
-      (uint16_t)dataLength * 256 < 2u + 32u * numberOfEntries) {
+      (uint16_t)dataLength * 256 < 2u + 32u * numberOfEntries + 2u) {
     HandleResponse(INVALID_ARGUMENT, 1);
     return;
   }
@@ -684,12 +706,16 @@ void CartApi::HandleReadDirectory() {
   }
   if (dotdotOnThisPage) s_pageRows[0] = INVALID_DIR_IDX;
   s_pageEntryCount = currentItemsCount;
-  s_pageEntryPage = startPage;
+  s_pageEntryPage = s_menuPage = startPage;
+  s_menuRow = startRow;
 
-  // Pad the transfer to the exact page size expected by the C64.
-  for (uint16_t i = actualTransferredBytes; i < maxBytesToTransfer; i++) {
+  // Pad the transfer to the exact page size expected by the C64. It ends
+  // with the page sent and the row for the cursor.
+  for (uint16_t i = actualTransferredBytes; i < maxBytesToTransfer - 2; i++) {
     cartInterface.TransmitByteFast(0x00);
   }
+  cartInterface.TransmitByteFast(startPage);
+  cartInterface.TransmitByteFast(startRow);
 
   interrupts();
 
@@ -727,7 +753,7 @@ void CartApi::HandleChangeDirectoryIndex() {
 
   LOGIV(DIR, "CDI pg=%u row=%u", pageIndex, rowIndex);
 
-  if (!CachedRow(pageIndex, rowIndex)) {
+  if (!SelectRow(pageIndex, rowIndex)) {
     HandleResponse(INVALID_ARGUMENT, 1);
     return;
   }
@@ -766,6 +792,7 @@ void CartApi::HandleDeleteDirectory() {
     return;
   }
   if (sd.rmdir(s_sfnBuf)) {
+    InvalidatePageEntryCache();
     HandleResponse(SUCCESSFUL, 1);
   } else {
     HandleResponse(DIR_DELETION_FAILED, 0);
@@ -784,6 +811,7 @@ void CartApi::HandleCreateDirectory() {
     HandleResponse(DIR_ALREADY_EXISTS, 0);
   } else {
     if (sd.mkdir(fileName)) {
+      InvalidatePageEntryCache();
       HandleResponse(SUCCESSFUL, 1);
     } else {
       HandleResponse(DIR_CREATION_FAILED, 0);
@@ -983,9 +1011,9 @@ static void TransmitZeroBytes(uint32_t byteCount) {
 void CartApi::HandleKoalaInvokeFromOpenFile() {
   const uint16_t KOA_LOAD_ADDR = 0x2000;
   const uint16_t KOA_PAYLOAD_SIZE = 10001;
-  const uint16_t KOA_PLUGIN_ADDR = 0xC000;
-  const uint32_t KOA_GAP_SIZE = (uint32_t)KOA_PLUGIN_ADDR - KOA_LOAD_ADDR - KOA_PAYLOAD_SIZE;
-  const uint16_t KOA_PLUGIN_MAX = 0x1000;   // $C000-$CFFF, below the I/O area
+  const uint16_t KOA_PLUGIN_ADDR = 0x4800;  // the first page boundaries after the picture
+  const uint16_t KOA_GAP_SIZE = KOA_PLUGIN_ADDR - KOA_LOAD_ADDR - KOA_PAYLOAD_SIZE;
+  const uint16_t KOA_PLUGIN_MAX = 0x1000;   // $4800-$57FF
   const size_t BUF_SIZE = 16;
   uint8_t buf[BUF_SIZE];
   File pluginFile;
@@ -1016,7 +1044,7 @@ void CartApi::HandleKoalaInvokeFromOpenFile() {
 
   uint8_t pluginLow = pluginFile.read();
   uint8_t pluginHigh = pluginFile.read();
-  if (pluginLow != 0x00 || pluginHigh != 0xC0) {
+  if (pluginLow != (uint8_t)KOA_PLUGIN_ADDR || pluginHigh != KOA_PLUGIN_ADDR >> 8) {
     LOGE(SYS, "KOA plugin addr");
     pluginFile.close();
     workingFile.close();
@@ -1165,7 +1193,7 @@ void CartApi::HandleInvokeWithIndex() {
   (void)flags;
   LOGIV(SYS, "invoke pg=%u row=%u", pageIndex, rowIndex);
 
-  if (!CachedRow(pageIndex, rowIndex)) {
+  if (!SelectRow(pageIndex, rowIndex)) {
     HandleResponse(INVALID_ARGUMENT, 0);
     return;
   }
@@ -1465,8 +1493,9 @@ void CartApi::HandleVideoStream() {
     if (!vsFull[fill]) {
       STREAM_LOG(s_refillStartMs = millis();)
       ReadAndPadBuffer(workingFile, VideoHalf(fill), VIDEO_CHUNK, 0);
-      // Late: the C64 has finished the other half and is being told BUSY.
-      STREAM_LOG(const bool late = *(volatile uint8_t*)&vsQueued == VS_BUSY;)
+      // Late: the C64 has finished the other half and is being told BUSY. With
+      // the other half full again it is the player that has not come back yet.
+      STREAM_LOG(const bool late = *(volatile uint8_t*)&vsQueued == VS_BUSY && !vsFull[fill ^ 1];)
       asm volatile("" ::: "memory");  // the bytes are in SRAM before the flag
       vsFull[fill] = 1;
       fill ^= 1;
@@ -1642,11 +1671,12 @@ void CartApi::TransferMenu() {
   if (workingFile && workingFile.isOpen()) {
     workingFile.close();
   }
-  InvalidatePageEntryCache();
   // The menu opens where it was left, in the directory of the last launch.
   // Reopen() walks there from the root, so a directory that is gone opens the
-  // root, as does a card that recoverSD() has initialized again.
-  dirFunc.Reopen(pathScratch);
+  // root, as does a card that recoverSD() has initialized again. The page
+  // boundaries found so far still hold in the same directory.
+  if (!dirFunc.Reopen(pathScratch)) InvalidatePageEntryCache();
+  s_pageEntryCount = 0;  // no row can be chosen before the menu reads a page
   LOGIV(SYS, "menu in %s ram=%u", dirFunc.currentPath, FreeAvrSram());
 
   uint8_t error = OpenMenuFromSdRoot(workingFile);

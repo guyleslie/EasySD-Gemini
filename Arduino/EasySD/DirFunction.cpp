@@ -348,11 +348,6 @@ bool DirFunction::NavigateToPath(char* absPath) {
   return true;
 }
 
-void DirFunction::ForceReset() {
-  LOGI(DIR, "ForceReset");
-  ToRoot();
-}
-
 void DirFunction::CloseDirHandle() {
   if (m_dirFile.isOpen()) {
     m_dirFile.close();

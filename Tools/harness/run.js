@@ -208,7 +208,7 @@ function simulate(scenario, power, expectLoader = false) {
   }
   const crt = scenario.startsWith('crt-');
   const launchErrors = scenario === 'launch-errors';
-  let files = Array.from({ length: scenario === 'paging' ? 86 : 23 }, (_, i) => ({
+  let files = Array.from({ length: scenario === 'paging' || scenario === 'return-page' ? 86 : 23 }, (_, i) => ({
     name: 'TEST' + String(i + 1).padStart(2, '0') + '.PRG', bytes: probe(i + 1),
   }));
   if (crt) files[0] = { name: 'AUTO.CRT', bytes: cartridge() };
@@ -349,6 +349,14 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(ram[offset + 31], sym['ENTRY_TYPE_' + (file.files ? 'DIR' : file.name.slice(-3))] ?? sym.ENTRY_TYPE_FILE);
     }
   }
+  // The cursor block is on this row of the list, and on no other.
+  function checkCursor(row, via) {
+    assert.equal(ram[sym.CURRENTROW], row, 'Cursor row after ' + via);
+    for (let i = 0; i < 21; i++) {
+      const name = ram[0x400 + (i + 2) * 40 + 4];
+      assert.equal(name >> 7, i === row ? 1 : 0, 'Cursor on line ' + i + ' after ' + via);
+    }
+  }
   // The embedded error screen, byte-exact apart from the three patched bytes.
   let errorShownMs = 0;
   function checkErrorScreen({ code, text }) {
@@ -398,6 +406,10 @@ function simulate(scenario, power, expectLoader = false) {
     key(code);
     assert.ok(board.run(ms, () => ram[0xc6] === 0), 'Key not read');
     assert.ok(board.run(ms, () => at(sym.INPUT_GET)), 'Key handler timeout');
+  }
+  // The menu opens on the entry launched last, so never count from the top.
+  function cursorTo(row) {
+    while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
   }
   // One byte in the pulse code PROT_Send uses: two $DFxx accesses 390 us (0)
   // or 760 us (1) apart, then the ~1.8 ms gap before the next bit.
@@ -496,6 +508,51 @@ function simulate(scenario, power, expectLoader = false) {
     operand = takes.has(pc) && board.c64.exrom ? pc + 1 : -1;
     if (traceFetch) traceFetch(pc);
   };
+  // Every picture the VIC shows while the menu runs has to be a finished one:
+  // the last picture the menu waited for a key with, or the next. A picture
+  // drawn while the beam passes shows half of both.
+  const shown = { menu: false, resets: 0, stable: [], pending: [], bad: [], other: null, key: false };
+  const pictureNow = () => Array.from({ length: 25 }, (_, row) => board.c64.textRow(row));
+  const differs = (picture, stable) => picture.idle ? ['no character rows'] :
+    picture.rows.flatMap((row, i) => row.equals(stable[i]) ? [] : [i]);
+  function settlePictures() {
+    for (const picture of shown.pending) {
+      const rows = shown.stable.map(stable => differs(picture, stable));
+      if (!rows.some(list => list.length === 0)) {
+        shown.bad.push(picture.ms.toFixed(0) + ' ms, rows ' +
+          rows.sort((a, b) => a.length - b.length)[0].join(','));
+      }
+    }
+    shown.pending = [];
+  }
+  function finishedPicture() {
+    shown.stable = [...shown.stable.slice(-1), pictureNow()];
+    settlePictures();
+  }
+  function menuOver() {
+    shown.menu = false;
+    settlePictures();
+  }
+  board.c64.onPicture = picture => {
+    if (shown.menu && board.resets !== shown.resets) menuOver();  // it has launched something
+    if (shown.menu) shown.pending.push({ ...picture, ms: board.ms });
+    else if (shown.other) shown.other.push(picture);
+  };
+  const pictureFetch = cpu.onFetch;
+  cpu.onFetch = pc => {
+    if (pc === 0x080e && ram.toString('latin1', 0x811, 0x817) === 'EASYSD') {
+      Object.assign(shown, { menu: true, resets: board.resets, stable: [pictureNow()], pending: [] });
+    } else if (shown.menu && pc === 0xfce2) {
+      menuOver();               // the C64's own reset button, unknown to the AVR
+    } else if (pc === sym.STATUS_CLEAR) {
+      shown.key = true;         // every key handler starts here
+    } else if (shown.menu && (shown.pending.length || shown.key) &&
+        (pc === sym.INPUT_GET || pc === sym.WAITFRAMES && ram[sym.ZP_MENU_TITLE_SHOWN] === 0)) {
+      shown.key = false;
+      finishedPicture();
+    }
+    pictureFetch(pc);
+  };
   const busRead = board.c64.read.bind(board.c64);
   board.c64.read = (addr, options) => {
     if (addr === 0x8008 && cold && !bootProbe && cpu.RDY && cpu.PC >= 0xe000) {
@@ -577,9 +634,9 @@ function simulate(scenario, power, expectLoader = false) {
     board.run(50);
     assert.equal(board.resets, 0, 'SEL bounce triggered a reset');
     board.press(100);
-    // Without a card SdFat retries its init three times before giving up.
+    // Without a card SdFat looks for one for 2 s, once, before the error screen.
     const selAt = board.ms;
-    assert.ok(board.run(card.present ? 2500 : 8000, () => at(0x033c)), 'Loader stub timeout');
+    assert.ok(board.run(card.present ? 2500 : 3000, () => at(0x033c)), 'Loader stub timeout');
     if (card.present) assert.ok(card.reads > 0, 'SD retry failed');
     if (scenario === 'card-swap') assert.ok(card.initAttempts > initAttempts, 'Swapped card not re-initialized');
     // No jump through $033c until an entire image has been received.
@@ -730,7 +787,7 @@ function simulate(scenario, power, expectLoader = false) {
     }
     if (media) {
       const row = files.findIndex(file => file.name === media);
-      while (ram[sym.CURRENTROW] !== row) keyWait(0x11);
+      cursorTo(row);
       key(13);
     }
     // Debug firmware: the first log line after line `from` that matches.
@@ -742,11 +799,12 @@ function simulate(scenario, power, expectLoader = false) {
     }
     // A short SEL from a plugin: TransferMenu() resets the C64 into a fresh
     // menu. Debug firmware: menu start, burst, done, session open.
-    function checkSelToMenu(via) {
+    function checkSelToMenu(via, row = 0) {
       const traces = board.traces.length, resets = board.resets;
       board.press(100);
       assert.ok(board.run(4000, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
       checkPage(0);
+      checkCursor(row, via);
       if (traces) assert.deepEqual(board.traces.slice(traces), [2, 3, 4, 5], 'TRACE markers after ' + via);
       pass(via + ' reloads the menu');
     }
@@ -847,14 +905,16 @@ function simulate(scenario, power, expectLoader = false) {
       const checkDisplay = watchCvdDisplay(board, video, !slow);
       const fetch = cpu.onFetch;
       cpu.onFetch = pc => {
-        if (pc === cs.IRQ_HANDLER) {
+        if (pc === cs.IRQ_HANDLER && board.resets === plugin) {
           assert.ok(board.c64.raster - CVD_RASTER < 2, 'CVD raster IRQ at line ' + board.c64.raster);
           irqs++;
         }
-        if (pc === cs.STREAM_START) finish ??= startStream(scenario, video);
+        if (pc === cs.STREAM_START && board.resets === plugin) finish ??= startStream(scenario, video);
         if (pc === cs.CVD_DONE && finish) {
           shown = checkDisplay();
-          late = board.stream.busyChunks;
+          // The marker the last strobe asked for is never read, but if it is
+          // BUSY the firmware has counted that chunk too.
+          late = board.stream.busyChunks + (board.stream.pending && board.c64.page === 0 ? 1 : 0);
           const timing = finish();
           if (slow) assert.ok(/ [1-9]\d* BUSY/.test(timing), 'No BUSY markers: ' + timing);
           pass(timing);
@@ -911,7 +971,7 @@ function simulate(scenario, power, expectLoader = false) {
       // on the entry, with the reason on the status line; the session stays up.
       for (const [file, text] of refused) {
         const row = files.indexOf(file);
-        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+        cursorTo(row);
         board.run(100);
         const screen = Buffer.from(ram.subarray(0x400, 0x400 + 960));
         const colour = Buffer.from(board.c64.io.subarray(0x800, 0x800 + 960));
@@ -932,7 +992,7 @@ function simulate(scenario, power, expectLoader = false) {
       }
       // The session survives: the next launch works.
       const row = refused.length + 1;
-      while (ram[sym.CURRENTROW] !== row) keyWait(0x11);
+      cursorTo(row);
       key(13);
       assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Launch timeout');
       assert.equal(ram[0xc100], Number(files[row].name.slice(4, 6)));
@@ -941,23 +1001,23 @@ function simulate(scenario, power, expectLoader = false) {
     }
     if (scenario === 'prg-banks') {
       for (const [row, load] of banks.entries()) {
-        for (let i = 0; i < row; i++) keyWait(0x11);
+        cursorTo(row);
         key(13);
         assert.ok(board.run(2500, () => !board.c64.exrom && at(load + 5)), files[row].name + ' launch timeout');
         assert.equal(ram[0xc100], load >> 8);
-        checkSelToMenu('SEL after ' + files[row].name);
+        checkSelToMenu('SEL after ' + files[row].name, row);
       }
-      // All three start through the CBM80 vector at $8000, which increments
+      // These three start through the CBM80 vector at $8000, which increments
       // $c100 once, and consume the signature as the CRT launch does.
       for (let row = banks.length; row < files.length; row++) {
         const count = ram[0xc100];
-        for (let i = 0; i < row; i++) keyWait(0x11);
+        cursorTo(row);
         key(13);
         assert.ok(board.run(2500, () => !board.c64.exrom && at(0x800c)), files[row].name + ' launch timeout');
         assert.equal(ram[0xc100], (count + 1) & 255, files[row].name + ' cold start');
         assert.equal(ram[0x8004], 0, files[row].name + ' CBM80 signature left in RAM');
         pass(files[row].name + ' started through its CBM80 vector');
-        checkSelToMenu('SEL after ' + files[row].name);
+        checkSelToMenu('SEL after ' + files[row].name, row);
       }
       return board.nmi;
     }
@@ -965,14 +1025,14 @@ function simulate(scenario, power, expectLoader = false) {
       // Launch `name` from the menu, run until `started`, check what it left.
       function launch(name, started, check) {
         const row = files.findIndex(file => file.name === name);
-        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+        cursorTo(row);
         const resets = board.resets, start = board.ms;
         key(13);
         assert.ok(board.run(8000, () => !board.c64.exrom && started()), name + ' launch timeout');
         assert.equal(board.resets, resets + 1);
         const ms = board.ms - start;
         pass(name + ' ' + check() + ', started ' + Math.round(ms) + ' ms after RETURN');
-        checkSelToMenu('SEL after ' + name);
+        checkSelToMenu('SEL after ' + name, row);
       }
       const end = 0x801 + BASIC_PROGRAM.length;
       launch('BASIC.PRG', () => ram[0xc100] === 42, () => {
@@ -1044,10 +1104,12 @@ function simulate(scenario, power, expectLoader = false) {
       function select(name) {
         const row = listed().indexOf(name);
         assert.ok(row >= 0, name + ' not listed');
-        while (ram[sym.CURRENTROW] !== row) keyWait(ram[sym.CURRENTROW] < row ? 0x11 : 0x91);
+        cursorTo(row);
       }
+      let row = 0;  // where the next menu must open: the entry launched last
       function launch(name, started, ms = 8000) {
         select(name);
+        row = ram[sym.CURRENTROW];
         const resets = board.resets;
         key(13);
         assert.ok(board.run(ms, () => board.resets > resets && started()), name + ' launch timeout');
@@ -1063,6 +1125,7 @@ function simulate(scenario, power, expectLoader = false) {
           return at(sym.INPUT_GET);
         }), 'Menu timeout after ' + via);
         assert.ok(!title, 'Title picture again after ' + via);
+        checkCursor(row, via);
       }
       function sel(via, ms) {
         const resets = board.resets;
@@ -1098,7 +1161,16 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(ram[0xc100], 1);
       selBack('SEL after TEST01.PRG');
       const ks = symbols('koaplugin.txt');
+      shown.other = [];
+      select('PICTURE.PRG');
+      const pictureAt = board.ms;
       launch('PICTURE.PRG', () => at(ks.SHOWN));
+      pass('PICTURE.PRG shown ' + Math.round(board.ms - pictureAt) + ' ms after RETURN');
+      // The viewer fills the screen RAM with colours: never shown as text.
+      assert.ok(shown.other.every(picture => !picture.idle && picture.rows.every(line =>
+        line.subarray(0, 40).every(cell => cell === 0x20 || cell === 0x40 || cell >= 1 && cell <= 0x3f))),
+        'Koala screen RAM visible as characters');
+      shown.other = null;
       assert.ok(ram.subarray(0x2000, 0x3f40).equals(PICTURE.subarray(2, 8002)), 'Koala bitmap mismatch');
       assert.ok(ram.subarray(0x400, 0x7e8).equals(PICTURE.subarray(8002, 9002)), 'Koala screen mismatch');
       assert.ok(board.c64.io.subarray(0x800, 0xbe8).equals(PICTURE.subarray(9002, 10002).map(b => b & 15)),
@@ -1163,9 +1235,67 @@ function simulate(scenario, power, expectLoader = false) {
       selBack('Long SEL to BASIC, then SEL', 6000);
       // A card swapped meanwhile is initialized again and opens at the root.
       card.swap(goodDisk());
+      row = 0;
       sel('the card swap', 6000);
       checkDir('/', ['Media Files']);
       pass('SEL after a card swap: menu at the root');
+      return board.nmi;
+    }
+    if (scenario === 'return-page') {
+      function nextMenu(via, page, row) {
+        const resets = board.resets, reads = card.reads, start = board.ms;
+        board.press(100);
+        assert.ok(board.run(4000, () => board.resets > resets && at(sym.INPUT_GET)), 'Menu timeout after ' + via);
+        checkPage(page);
+        checkCursor(row, via);
+        pass(via + ': page ' + (page + 1) + ', row ' + (row + 1) + ', ' +
+          Math.round(board.ms - start) + ' ms, sectors=' + (card.reads - reads));
+      }
+      function launchRow(page, row) {
+        while (ram[sym.CURPAGEINDEX] !== page) keyWait(ram[sym.CURPAGEINDEX] < page ? 0x2e : 0x2c);
+        checkPage(page);
+        cursorTo(row);
+        key(13);
+        const id = page * 21 + row + 1;
+        assert.ok(board.run(2500, () => !board.c64.exrom && at(0x2005)), 'Launch timeout');
+        assert.equal(ram[0xc100], id);
+      }
+      launchRow(3, 7);
+      // The program used the RAM where the menu keeps its row: the firmware
+      // knows the row it launched.
+      ram.fill(0x05, sym.KEPT_ROW, sym.KEPT_ROW + 3);
+      nextMenu('SEL after TEST71.PRG', 3, 7);
+      // The pages before it were not read by this menu.
+      keyWait(0x2c);
+      checkPage(2);
+      checkCursor(0, 'a page back');
+      cursorTo(11);
+      nextMenu('SEL in the menu', 2, 11);
+      cursorTo(9);
+      board.press(1200);
+      board.run(3000);
+      checkBasic();
+      nextMenu('Long SEL in the menu, then SEL', 2, 9);
+      keyWait(0x2c);
+      checkPage(1);
+      keyWait(0x91);  // up from the first row: the last one of the page before
+      checkPage(0);
+      checkCursor(20, 'UP across the page boundary');
+      keyWait(0x11);
+      checkPage(1);
+      checkCursor(0, 'DOWN across the page boundary');
+      launchRow(4, 1);
+      board.press(1200);
+      board.run(3000);
+      checkBasic();
+      nextMenu('Long SEL to BASIC, then SEL', 4, 1);
+      // Another card opens on its first page, the row kept for the old one
+      // does not count.
+      while (ram[sym.CURPAGEINDEX]) keyWait(0x2c);
+      cursorTo(6);
+      files = files.slice(0, 30);
+      card.swap(goodDisk());
+      nextMenu('SEL after a card swap', 0, 0);
       return board.nmi;
     }
     const lastRow = scenario === 'last-row';
@@ -1200,6 +1330,7 @@ function simulate(scenario, power, expectLoader = false) {
   } catch (e) {
     // Keep the original assertion if execution stopped mid-transfer.
     consumed = null;
+    shown.bad = [];
     console.error('t=' + board.ms.toFixed(3) + ' ms, AVR=$' + (board.avr.pc * 2).toString(16) +
       ' C64=$' + cpu.PC.toString(16) + ' NMI=' + board.nmi + ' IO2=' + board.io2 +
       ' resets=' + board.resets + ' sectors=' + board.card.reads + ' page=' + board.c64.page);
@@ -1208,6 +1339,7 @@ function simulate(scenario, power, expectLoader = false) {
     throw e;
   } finally {
     if (consumed !== null) assert.equal(consumed, board.nmi, 'Unconsumed final NMI');
+    assert.equal(shown.bad.length, 0, 'Unfinished menu pictures on the screen:\n' + shown.bad.join('\n'));
     if (args.trace) board.log('NMI=' + board.nmi + ' IO2=' + board.io2 + ' SPI blocks=' + card.reads);
     if (latestRead) console.log('     NMI handlers read their byte at most ' + latestRead + ' cycles after the edge');
     if (args['ram-used']) {
@@ -1223,7 +1355,7 @@ try {
   const power = { avrStartMs: option('avr-start-ms', 2000), resetMs: option('reset-ms', 2000),
     floatingLow: args['exrom-low'], dirtyRam: args['dirty-ram'],
     earlyIrq: args['early-irq'], io2Ns: option('io2-ns', 1000) };
-  const scenarios = ['normal', 'cold-boot', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'return-dir', 'crt-sel', 'crt-reset',
+  const scenarios = ['normal', 'cold-boot', 'late-card', 'last-row', 'paging', 'long-names', 'prg-types', 'return-dir', 'return-page', 'crt-sel', 'crt-reset',
     'fat32', 'empty', 'path-limits', 'prg-banks', 'prg-read-error', 'keyboard',
     'menu-reset', 'menu-sel', 'card-swap', 'launch-errors', 'partial-command', ...Object.keys(BOOT_ERRORS), ...Object.keys(MEDIA)];
   if (args['drop-nmi'] !== undefined && !/^[1-9]\d*$/.test(args['drop-nmi'])) {

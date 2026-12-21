@@ -116,7 +116,7 @@ On Windows, deploy keeps `EASYSD.PRG`, `PLUGINS/`, and plugin PRGs hidden after 
 
 ## PC integration tests
 
-The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 or FAT32 card. The 31 scenarios cover cold boot, keyboard scanning, directory and media selection, file transfers, playback timing and recovery from missing or damaged SD data. Run `python Tools/build.py harness --scenario timing --trace` to check power-on sequencing, the WAV sample clock and the CVD raster transfers. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
+The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 or FAT32 card. The 32 scenarios cover cold boot, keyboard scanning, directory and media selection, file transfers, playback timing and recovery from missing or damaged SD data. Run `python Tools/build.py harness --scenario timing --trace` to check power-on sequencing, the WAV sample clock and the CVD raster transfers. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
 
 ```bash
 npm ci --prefix Tools/harness --ignore-scripts  # once per checkout

@@ -1332,7 +1332,7 @@ Examples:
 
     # Options
     p.add_argument("--scenario", choices=["normal", "cold-boot", "late-card", "missing-menu", "last-row",
-                                          "paging", "long-names", "prg-types", "return-dir", "crt-sel", "crt-reset",
+                                          "paging", "long-names", "prg-types", "return-dir", "return-page", "crt-sel", "crt-reset",
                                           "menu-reset", "menu-sel", "card-swap", "launch-errors", "partial-command",
                                           "empty", "fat32", "path-limits", "prg-banks", "keyboard",
                                           "no-card", "not-fat", "bad-menu", "read-error", "read-timeout", "prg-read-error",

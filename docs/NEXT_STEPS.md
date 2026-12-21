@@ -10,8 +10,8 @@ Working plan, last updated 2026-12-20. Companion documents: `docs/DEBUG_TOOLING.
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27684 / 32768 B (84%, 5084 B free) | 1471 / 2048 B (577 B free) |
-| debug | 31346 / 32768 B (95%, 1422 B free) | 1481 / 2048 B (567 B free) |
+| release | 27844 / 32768 B (84%, 4924 B free) | 1473 / 2048 B (575 B free) |
+| debug | 31516 / 32768 B (96%, 1252 B free) | 1483 / 2048 B (565 B free) |
 
 The debug build is above the Nano board's 30720 B again: flash it with ISP, as
 always. The 188-byte launcher is embedded in the Nano image. The EPROM code has
@@ -19,9 +19,9 @@ not changed.
 
 ### PC verification of API v2
 
-The [PC harness](../Tools/harness/README.md) runs 31 scenarios on both firmware
+The [PC harness](../Tools/harness/README.md) runs 32 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 152 B in release and 145 B in debug. The latest
+was 152 B in release and 139 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -516,14 +516,61 @@ in `/PLUGINS`.
   menu's directory before the launch.
 - `OpenMenuFromSdRoot()` opens `/EASYSD.PRG` with a leading slash, which SdFat
   starts at the root whatever the CWD.
-- The menu comes back on its first page, cursor on the first row. Restoring
-  the page and row would need a protocol change.
+- The page and the cursor row: section 4b.
 
 Harness: `return-dir` launches a PRG, a KOA, a WAV and a CVD from
 `/Media Files/Second Level` and expects the menu back there after each.
 
 Hardware (2026-12-20): back in the folder after a PRG, a CRT, a WAV, a CVD and
 a Koala picture.
+
+---
+
+## 4b. Page and cursor kept, no unfinished pictures — PC tests pass, verify on hardware
+
+**Page and cursor.** The menu comes back on the page it read last, the cursor
+on the entry it launched. The firmware keeps both (`s_menuPage`, `s_menuRow`,
+2 B of RAM). A new menu asks READ_DIR for page `DIR_PAGE_LAST` ($FF) and finds
+the page sent and the row in the last two bytes of the answer. A change of
+directory, a swapped card or a shorter directory starts on page 1, row 1. The
+page boundaries found before the launch are kept, so page 4 of 86 files opens
+as fast as page 1 (1.6 s from SEL in the harness). `EASYSD_API_VERSION` is 4:
+the card and the Nano need a matching update.
+
+The firmware sees no cursor moves, so SEL in the menu without a launch came
+back on the right page, first row (user, 2026-12-20). The menu now keeps the
+row in C64 RAM at $37FD, out of reach of the reset and of its own transfer,
+with a checksum of the listing. Another listing or overwritten RAM falls back
+to the firmware's row. Menu only: the Nano stays as it is.
+
+**Unfinished pictures.** Reported by the user (2026-12-20): for a moment the
+menu and its cursor look wrong on a page turn and on entering or leaving a
+folder; rarely, garbage characters. The harness now records every picture the
+VIC shows and found 24 unfinished ones in the `paging` scenario, one to four a
+page turn. Causes:
+
+- After a page turn or a change of folder the menu switched the display on
+  first and then drew the header and the list. `PRINTDIRHEADER` blanked it
+  again in between to read the path.
+- `PROT_DisableDisplay` takes effect with the next picture: the VIC reads DEN
+  in line $30. What was drawn in the rest of the picture showed. A new menu
+  switched the character set and drew its frame this way when the launcher had
+  just turned the display on.
+- The Koala viewer filled the screen RAM with colours the same way: one
+  picture of garbage characters if the beam was at the wrong place.
+- DEN set in lines $31-$33 opens the border without a character row fetched:
+  one picture full of the byte at $3FFF, about 1 time in 100.
+- The cursor moved while the beam passed it.
+
+Now `PROT_HideDisplay` waits for the last picture to end, everything is drawn
+hidden, and `PROT_EnableDisplay` waits for the border below the picture. The
+cursor moves in that border too. A page turn no longer reads the path again.
+Not covered: after a reset the cartridge EPROM shows the BASIC banner for a
+moment, which only a new EPROM could change.
+
+Hardware (2026-12-20): page turns and folder changes are clean, and Koala
+pictures load fast. Still to check: back on the same page and row after a PRG,
+a WAV, a CVD and a picture, and after SEL in the middle of a page.
 
 ---
 
@@ -723,9 +770,12 @@ now a fairer place to observe the symptom.
     - a missing `/PLUGINS` left the CWD at root.
   - Cost: +1086 B release, +1194 B debug. The error screen image alone is
     722 B, up from the 245 B warning it replaced.
-  - Still open: with no card at all, SdFat's three init attempts take about
-    7 s before the error screen appears. On hardware, measure whether one
-    attempt on SEL is enough.
+  - With no card at all, SdFat's three init attempts took about 7 s before
+    the error screen appeared. After SEL the firmware now gives up after the
+    first one if nothing answered CMD0 for its 2 s: 2.4 s in the harness. A
+    card that answers but fails still gets three. Power-on keeps three
+    attempts in any case. On hardware, try it without a card, and a SEL right
+    after putting one in.
 - **B4 — Regression safety net. STARTED.** `python Tools/build.py test` compiles
   and runs `Tests/*_test.cpp` on the host with any g++ on PATH. `DirSort.h` holds
   the extracted display-order primitives, included by both `CartApi.cpp` and the
@@ -742,17 +792,15 @@ now a fairer place to observe the symptom.
   source ever sends it — the menu has no "create directory" function. That is
   flash spent on an unreachable feature. Either wire it up or delete the
   handler; deciding is a product call, not a cleanup, so it was left alone.
-- **B5 — Remaining doc drift.** `GEMINI.md` describes ZP `$8B-$8E` as handler
-  scratch while `CLAUDE.md` calls it free, and `CartZpMap.inc:15-16` says both.
-  Pick one truth. `GEMINI.md` also still carries an older plugin-status
-  paragraph.
+- **B5 — Remaining doc drift. Done.** ZP `$8B-$8E` reads the same everywhere
+  and `GEMINI.md` has the current plugin status.
 - **B6 — WavPlayer rewrite. Done.** The full rewrite in `c4e90db` plays on
   hardware in SID and DigiMax mode (2026-12-20).
-- **B11 — Koala pictures load slowly.** 2.9 s on the C64 (log, 2026-12-20).
-  The picture goes to $2000-$4710 and KOAPLUGIN.PRG to $C000 in one transfer,
-  so the Nano sends ~31 KB of zeros between them, ~1.9 s by calculation. A
-  plugin at $4800 would leave about 1 s. `KOA_PLUGIN_ADDR` and the plugin's
-  origin change together, so the Nano and the card need a matching update.
+- **B11 — Koala pictures load slowly. Done, confirmed on hardware (2026-12-20).**
+  2.9 s on the C64 (log, 2026-12-20): the plugin went to $C000, so the Nano
+  sent ~31 KB of zeros behind the picture ($2000-$4710). It now goes to $4800:
+  1.1 s from RETURN in the harness.
+  `KOA_PLUGIN_ADDR` and the plugin's origin change together.
 
 ---
 
