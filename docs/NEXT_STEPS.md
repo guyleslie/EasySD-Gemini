@@ -1,27 +1,29 @@
 # Next Steps
 
-Working plan, last updated 2026-12-20. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-21. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-20)
+## Status snapshot (measured 2026-12-21)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 27844 / 32768 B (84%, 4924 B free) | 1473 / 2048 B (575 B free) |
-| debug | 31516 / 32768 B (96%, 1252 B free) | 1483 / 2048 B (565 B free) |
+| release | 23676 / 32768 B (72%, 9092 B free) | 1452 / 2048 B (596 B free) |
+| debug | 27120 / 32768 B (82%, 5648 B free) | 1462 / 2048 B (586 B free) |
 
-The debug build is above the Nano board's 30720 B again: flash it with ISP, as
-always. The 188-byte launcher is embedded in the Nano image. The EPROM code has
+Dead code went on 2026-12-21: commands no C64 program sends, unused library
+routines and macros, the menu's old start-up code. Not yet run on the C64; flash
+the Nano and copy the SD content together. The 192-byte launcher, which now waits for the border before it turns the
+display on (one garbled picture in ~1% of the starts before), is embedded in the Nano image. The EPROM code has
 not changed.
 
 ### PC verification of API v2
 
 The [PC harness](../Tools/harness/README.md) runs 32 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 152 B in release and 139 B in debug. The latest
+was 201 B in release and 185 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.
@@ -787,11 +789,9 @@ now a fairer place to observe the symptom.
   ByteQueue methods support the volatile ISR queue, and its host test checks
   wraparound and capacity. The installed AVR core 1.8.6 has four unrelated
   unused-parameter warnings in `new.cpp`.
-- **B9 — `COMMAND_CREATE_DIR` has a handler nobody calls.** The Arduino
-  implements `HandleCreateDirectory()` and dispatches command 13, but no C64
-  source ever sends it — the menu has no "create directory" function. That is
-  flash spent on an unreachable feature. Either wire it up or delete the
-  handler; deciding is a product call, not a cleanup, so it was left alone.
+- **B9 — Commands nobody sends. Done (2026-12-21).** The firmware's handlers for
+  write, delete, create, long seek, change directory by name and read next chunk
+  are gone with their C64 routines. The card is opened for reading only.
 - **B5 — Remaining doc drift. Done.** ZP `$8B-$8E` reads the same everywhere
   and `GEMINI.md` has the current plugin status.
 - **B6 — WavPlayer rewrite. Done.** The full rewrite in `c4e90db` plays on
@@ -817,4 +817,11 @@ for the analyzer. Also the custom sigrok decoder for the IO2 command protocol
 
 - MultiLoad / MLBoot / ResidentLoader / EASYLOAD chain (dropped 2026-05-07)
 - HWTest plugin (dropped 2026-05-07)
+- KernalBridge / `PRGPLUGIN.PRG` (removed 2026-12-21): the first PRG loader, with
+  P2TK for `$C000+` and KERNAL vectors that read files through EasySD. Nothing
+  launched it. In the PC harness no BASIC program started from it (its
+  `LoadFileBySize` variables lay on CHRGET), P2TK lost all data from `$C000` up
+  (`$01=$34` hides its handler in ROML), and with the first fault repaired the
+  vectors blocked the keyboard and a file read lost bytes. The firmware's own
+  loader covers `$03FC-$FFFF`.
 - PetsciiDisplayer plugin (removed in `41b6a8f`, 2026-05-13)

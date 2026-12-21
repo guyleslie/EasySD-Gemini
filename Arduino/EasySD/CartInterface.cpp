@@ -67,8 +67,8 @@ static void ReceiveInterrupt() {
         } else {
           bitState = BIT_STARTED;
           currentByte = 0;
-          bitMask = 1;          
-        }     
+          bitMask = 1;
+        }
       }
     break;
     case BIT_ZERO_END :
@@ -84,22 +84,22 @@ static void ReceiveInterrupt() {
   if (receiveState == IN_TRANSMISSION) {
     if (bitState > BIT_STARTED) {
       if (bitState == BIT_ONE_END) {
-        currentByte = currentByte | bitMask;      
-      }  
-    
+        currentByte = currentByte | bitMask;
+      }
+
       bitMask<<=1;
-      
-      if (bitMask == 0) {      
+
+      if (bitMask == 0) {
         if (!readQueue.IsFull()) {
           readQueue.Enqueue(currentByte);
-        }                  
-        
+        }
+
         bitMask = 1;
-        currentByte = 0;      
-      }      
+        currentByte = 0;
+      }
     }
   }
-  
+
 }
 
 // ---------------------------------------------------------------------------
@@ -206,21 +206,21 @@ uint8_t CartInterface::ReceiveHandler() {
     // A bit transfer has been finished.
 
     if (bitState == BIT_ONE_END) {
-      currentByte = currentByte | bitMask;      
+      currentByte = currentByte | bitMask;
     }
-  
+
     bitMask<<=1;
-    
+
     if (bitMask == 0) {
       switch(receiveState) {
-        case IDLE : 
+        case IDLE :
         if (currentByte == IDENTIFIER_1) {
           receiveState = IDENTIFIER_1_OK;
           identifierStateChangeMs = millis();
         }
         break;
-        
-        case IDENTIFIER_1_OK : 
+
+        case IDENTIFIER_1_OK :
         if (currentByte == IDENTIFIER_2) {
           receiveState = IDENTIFIER_2_OK;
           identifierStateChangeMs = millis();
@@ -239,7 +239,7 @@ uint8_t CartInterface::ReceiveHandler() {
           receiveState = IDLE;  // wrong byte — restart
         }
         break;
-        
+
         case IDENTIFIER_3_OK :
           if (!readQueue.IsFull()) {
             readQueue.Enqueue(currentByte);
@@ -253,7 +253,7 @@ uint8_t CartInterface::ReceiveHandler() {
           // ReceiveHandler() must not enqueue here or the byte would be duplicated.
           break;
       }
-      
+
       bitMask = 1;
       currentByte = 0;
 #if defined(EASYSD_DEBUG_SERIAL) || defined(EASYSD_RELEASE_LOG)
@@ -292,12 +292,9 @@ uint8_t CartInterface::ReceiveHandler() {
 
 // Drive the EPROM page-select lines (see CartInterface.h).
 void CartInterface::SetAddressPinsOutput() {
-  #ifdef __AVR__
   DDRD = DDRD | B11110000; // D4-D7 as outputs: EPROM A12, A13, A14, A15
   DDRC = DDRC | B00001111; // A0-A3 as outputs: EPROM A8, A9, A10, A11
-  #endif
 }
-
 
 // Returns the next received byte, or -1 when the queue is empty. The return
 // type must stay signed: callers test `value >= 0` to tell a byte from "nothing
@@ -306,7 +303,7 @@ int16_t CartInterface::Read() {
   if (readQueue.IsAvailable()) {
     uint8_t val = readQueue.Dequeue();
     return val;
-  } else {      
+  } else {
       return -1;
   }
 }
@@ -323,14 +320,13 @@ void CartInterface::IOSetup() {
   pinMode(PHI2, INPUT);
 }
 
-
 void CartInterface::ResetReceive() {
   bitState = BIT_STARTED;
   receiveState = IDLE;
   bitMask = 1;
   currentByte = 0;
   //Discard any received items that are not consumed.
-  readQueue.Reset(); 
+  readQueue.Reset();
 }
 
 void CartInterface::ResetReceiveNoStateChange() {
@@ -338,7 +334,7 @@ void CartInterface::ResetReceiveNoStateChange() {
   bitMask = 1;
   currentByte = 0;
   //Discard any received items that are not consumed.
-  readQueue.Reset(); 
+  readQueue.Reset();
 }
 
 void CartInterface::StartListening() {
@@ -368,7 +364,6 @@ void CartInterface::Init() {
   StartListening();
 }
 
-
 // Select the EPROM page the C64 reads from. This is how a byte is handed to the
 // C64: the page number is the payload.
 void CartInterface::SetPage(unsigned char value) {
@@ -387,8 +382,8 @@ void CartInterface::TransmitByteSlow(unsigned char val) {
   SetPage(val);
   NmiLow();
   delayMicroseconds(10);  //Wait for interrupt to trigger
-  NmiHigh();    
-  delayMicroseconds(75);  //Wait for interrupt to finish it's job 
+  NmiHigh();
+  delayMicroseconds(75);  //Wait for interrupt to finish it's job
 }
 
 void CartInterface::ResetIndex() {
@@ -397,8 +392,8 @@ void CartInterface::ResetIndex() {
 
 void CartInterface::EnableCartridge() {
   settleBusChange();
-  DDRD |= 0xF0;          // D4-D7: OUTPUT (drive data bus)
-  DDRC |= 0x0F;          // A0-A3: OUTPUT (drive data bus)
+  DDRD |= 0xF0;          // D4-D7: OUTPUT (page select)
+  DDRC |= 0x0F;          // A0-A3: OUTPUT (page select)
   PORTD &= ~_BV (PD2);   // EXROM LOW — cartridge visible to C64
 }
 
@@ -413,14 +408,9 @@ void CartInterface::EnterBasicSafeMode() {
   DisableCartridge();
 }
 
-void CartInterface::ReleaseToBasic(bool pulseReset) {
+void CartInterface::ReleaseToBasic() {
   EnterBasicSafeMode();
-  if (pulseReset) {
-    ResetC64();
-  } else {
-    delay(2);
-    ResetHigh();
-  }
+  ResetC64();
 }
 
 // True while something other than the AVR holds the shared /RESET line low:
@@ -458,37 +448,16 @@ void CartInterface::TransmitByteFast(unsigned char val)
    SetPage(val);
    if (transferIndex==255) {
       NmiLow();
-      delayMicroseconds(10); // FIX: Increased from 7µs (hardware detection minimum)
+      delayMicroseconds(10);
       NmiHigh();
       delayMicroseconds(80); // Wait for interrupt to finish its job
       transferIndex = 0;
    } else {
       NmiLow();
-      delayMicroseconds(10); // FIX: Increased from 6µs (was too short!)
+      delayMicroseconds(10);
       NmiHigh();
-      delayMicroseconds(50); // FIX: Increased from 31µs (handler execution time)
+      delayMicroseconds(50); // the handler takes longer than 31 us
       transferIndex++;
    }
 }
 
-
-// MK3 audio path: 35µs inter-byte delay → ~22133 Hz fill rate.
-// Must exceed C64 CIA1 rate (21894 Hz) so the ISR never laps the NMI fill.
-// Block-end delay kept at 80µs (same as TransmitByteFast) for safe page-boundary handling.
-void CartInterface::TransmitByteFastMK3(unsigned char val)
-{
-   SetPage(val);
-   if (transferIndex==255) {
-      NmiLow();
-      delayMicroseconds(10);
-      NmiHigh();
-      delayMicroseconds(80); // block-end: extra margin at 256-byte boundary
-      transferIndex = 0;
-   } else {
-      NmiLow();
-      delayMicroseconds(10);
-      NmiHigh();
-      delayMicroseconds(35); // 35µs → 45µs/byte → 22222 Hz (avg 22133 Hz with block-end)
-      transferIndex++;
-   }
-}

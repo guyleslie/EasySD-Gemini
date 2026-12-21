@@ -13,6 +13,17 @@
 
 extern SdFat  sd;
 
+uint8_t EntryTypeFromName(const char* name) {
+  const char* extension = strrchr(name, '.');
+  if (extension) {
+    if (!strcasecmp_P(extension, PSTR(".prg"))) return ENTRY_TYPE_PRG;
+    if (!strcasecmp_P(extension, PSTR(".crt"))) return ENTRY_TYPE_CRT;
+    if (!strcasecmp_P(extension, PSTR(".wav"))) return ENTRY_TYPE_WAV;
+    if (!strcasecmp_P(extension, PSTR(".cvd"))) return ENTRY_TYPE_CVD;
+  }
+  return ENTRY_TYPE_FILE;
+}
+
 namespace {
 
 class FilenameCaptureSink : public Print {
@@ -48,44 +59,13 @@ static void CaptureFileNamePreview(File& file, char* outName, size_t outSize) {
   file.printName(&sink);
 }
 
-static inline char LowerAscii(char c) {
-  return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-}
-
-static bool EndsWithIgnoreCase(const char* value, const char* suffix) {
-  size_t valueLen = strlen(value);
-  size_t suffixLen = strlen(suffix);
-  if (valueLen < suffixLen) return false;
-
-  value += valueLen - suffixLen;
-  for (size_t i = 0; i < suffixLen; i++) {
-    if (LowerAscii(value[i]) != LowerAscii(suffix[i])) return false;
-  }
-  return true;
-}
-
 static uint8_t DetectEntryType(File& file) {
   if (file.isDir()) return ENTRY_TYPE_DIR;
 
   char sfn[16];
   sfn[0] = '\0';
   file.getSFN(sfn, sizeof(sfn));
-  if (EndsWithIgnoreCase(sfn, ".prg")) return ENTRY_TYPE_PRG;
-  if (EndsWithIgnoreCase(sfn, ".crt")) return ENTRY_TYPE_CRT;
-  if (EndsWithIgnoreCase(sfn, ".wav")) return ENTRY_TYPE_WAV;
-  if (EndsWithIgnoreCase(sfn, ".cvd")) return ENTRY_TYPE_CVD;
-  return ENTRY_TYPE_FILE;
-}
-
-static bool PrefixMatchesCaseInsensitive(const char* candidate,
-                                         const char* prefix,
-                                         uint8_t len) {
-  for (uint8_t i = 0; i < len; i++) {
-    if (tolower((uint8_t)candidate[i]) != tolower((uint8_t)prefix[i])) {
-      return false;
-    }
-  }
-  return true;
+  return EntryTypeFromName(sfn);
 }
 
 }  // namespace
@@ -102,24 +82,13 @@ bool DirFunction::ResyncDirFromCwd() {
     return false;
   }
   m_dirFile.rewind();
-  if (!m_dirFile.isOpen()) {
-    LOGE(DIR, "ASSERT FAIL - dirFile not open after openCwd");
-  }
-  if (!m_dirFile.isDir()) {
-    LOGE(DIR, "ASSERT FAIL - dirFile is not a directory");
-  }
   return true;
-}
-
-void DirFunction::ReInit() {
-  ToRoot();
 }
 
 void DirFunction::ToRoot() {
   // Reset state variables
   count = 0;
   currentIndex = 0;
-  IsFinished = 0;
   IsDirectory = 0;
   InSubDir = 0;
   pathDepth = 0;
@@ -224,10 +193,7 @@ int DirFunction::Iterate() {
     return 1;
   }
 
-  if (currentIndex >= count) {
-    IsFinished = 1;
-    return 0;
-  }
+  if (currentIndex >= count) return 0;
 
   File file;
   while (file.openNext(&m_dirFile)) {
@@ -244,7 +210,6 @@ int DirFunction::Iterate() {
     return 1;
   }
 
-  IsFinished = 1;
   return 0;
 }
 
@@ -291,7 +256,6 @@ void DirFunction::Rewind() {
   m_dirFile.rewind();
   currentIndex = 0;
   IsDirectory = 0;
-  IsFinished = 0;
 }
 
 bool DirFunction::ChangeDirectoryBasename(const char* basename, char* scratch) {
@@ -311,10 +275,6 @@ bool DirFunction::ChangeDirectoryBasename(const char* basename, char* scratch) {
 
   // Use existing ChangeDirectory method
   return ChangeDirectory(basename);
-}
-
-const char* DirFunction::GetCurrentPath() const {
-  return currentPath;
 }
 
 // Navigate from root to an absolute path, segment by segment.
@@ -374,7 +334,7 @@ bool DirFunction::FindEntrySFN(const char* prefix, uint8_t len,
     if ((!includeHidden && f.isHidden()) || (bool)f.isDir() != wantDir) { f.close(); continue; }
     CaptureFileNamePreview(f, lfnBuf, sizeof(lfnBuf));
     size_t n = strlen(lfnBuf);
-    if (n == len && PrefixMatchesCaseInsensitive(lfnBuf, prefix, len)) {
+    if (n == len && strncasecmp(lfnBuf, prefix, len) == 0) {
       f.getSFN(outSFN, outSize);
       f.close();
       return true;

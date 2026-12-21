@@ -26,7 +26,7 @@
  * Every value is passed as uint16_t, so a 32-bit value without LOG_U32() is
  * truncated and a %s with a non-pointer prints garbage. There is no type check.
  *
- * CATEGORIES: SYS, SD, DIR, FILE, PROTO, PRG, ERR
+ * CATEGORIES: SYS, SD, DIR, FILE
  * Override LOG_ENABLE_* before including this header to select categories.
  *
  * FLASH BUDGET NOTES (ATmega328P, 32 KB):
@@ -60,9 +60,6 @@
   #define LOGCAT_SD    1
   #define LOGCAT_DIR   2
   #define LOGCAT_FILE  3
-  #define LOGCAT_PRG   4
-  #define LOGCAT_PROTO 5
-  #define LOGCAT_ERR   6
   #define LOGLVL_ERR   0x80
 
   void easysdLogBegin(uint32_t baud);
@@ -76,18 +73,6 @@
   void easysdLogHex(uint32_t v);
   void easysdLogLine(uint8_t tag, const char* msgP);
   void easysdLogLineV(uint8_t tag, const char* fmtP, uint16_t a, uint16_t b);
-
-  // Value printing: one overload set so call sites keep passing plain values.
-  static inline void easysdLogVal(const char* s)   { easysdLogPuts(s); }
-  static inline void easysdLogVal(char* s)         { easysdLogPuts(s); }
-  static inline void easysdLogVal(char c)          { easysdLogPutc(c); }
-  static inline void easysdLogVal(bool v)          { easysdLogPutc(v ? 0x31 : 0x30); }
-  static inline void easysdLogVal(unsigned char v) { easysdLogU32(v); }
-  static inline void easysdLogVal(signed char v)   { easysdLogS32(v); }
-  static inline void easysdLogVal(unsigned int v)  { easysdLogU32(v); }
-  static inline void easysdLogVal(int v)           { easysdLogS32(v); }
-  static inline void easysdLogVal(unsigned long v) { easysdLogU32(v); }
-  static inline void easysdLogVal(long v)          { easysdLogS32(v); }
 
   #define LOG_BEGIN(baud) easysdLogBegin(baud)
   // Bounded drain: waits only until the last byte left the data register.
@@ -105,7 +90,7 @@
   //============================================================================
   // CATEGORY ENABLE FLAGS
   // Debug: defaults below, overridden per build by Tools/build.py.
-  // Release-log: fixed to SYS/SD/DIR/ERR.
+  // Release-log: fixed to SYS/SD/DIR.
   //============================================================================
   #if defined(EASYSD_DEBUG_SERIAL)
     #ifndef LOG_ENABLE_SYS
@@ -119,18 +104,6 @@
     #endif
     #ifndef LOG_ENABLE_FILE
       #define LOG_ENABLE_FILE   1
-    #endif
-    #ifndef LOG_ENABLE_PRG
-      #define LOG_ENABLE_PRG    0  // default OFF — saves ~500B flash
-    #endif
-    #ifndef LOG_ENABLE_PROTO
-      #define LOG_ENABLE_PROTO  0  // reserved category, no call sites
-    #endif
-    #ifndef LOG_ENABLE_LOAD
-      #define LOG_ENABLE_LOAD   0  // concise user-facing load activity log
-    #endif
-    #ifndef LOG_ENABLE_ERR
-      #define LOG_ENABLE_ERR    1
     #endif
     #ifndef LOG_ENABLE_STREAM
       #define LOG_ENABLE_STREAM 1  // WAV/CVD stream summary: why it ended, late card reads
@@ -150,14 +123,6 @@
     #define LOG_ENABLE_DIR    1
     #undef  LOG_ENABLE_FILE
     #define LOG_ENABLE_FILE   0
-    #undef  LOG_ENABLE_PRG
-    #define LOG_ENABLE_PRG    0
-    #undef  LOG_ENABLE_PROTO
-    #define LOG_ENABLE_PROTO  0
-    #undef  LOG_ENABLE_LOAD
-    #define LOG_ENABLE_LOAD   0
-    #undef  LOG_ENABLE_ERR
-    #define LOG_ENABLE_ERR    1
     #undef  LOG_ENABLE_STREAM
     #define LOG_ENABLE_STREAM 0
     #undef  LOG_ENABLE_TS
@@ -214,55 +179,6 @@
     #define LOG_TRACE(code) ((void)0)
   #endif
 
-  //============================================================================
-  // Concise load activity log
-  //============================================================================
-  #if LOG_ENABLE_LOAD
-    #define LOG_LOAD_TXT_(msg) easysdLogPuts_P(PSTR(msg))
-    #define LOG_LOAD_MENU() do { LOG_LOAD_TXT_("[LOAD] EasySD menu"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_LAUNCH(name, size) do { \
-      LOG_LOAD_TXT_("[LOAD] launch "); easysdLogVal(name); \
-      LOG_LOAD_TXT_(" size="); easysdLogVal(size); easysdLogNewline(); \
-    } while(0)
-    #define LOG_LOAD_PATH(path) do { LOG_LOAD_TXT_("[LOAD] path "); easysdLogVal(path); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_OPEN(name) do { LOG_LOAD_TXT_("[LOAD] open "); easysdLogVal(name); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_OPEN_OK() do { LOG_LOAD_TXT_("[LOAD] open ok"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_OPEN_FAIL() do { LOG_LOAD_TXT_("[ERR ][LOAD] open fail"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_INFO_SIZE(size) do { LOG_LOAD_TXT_("[LOAD] size"); easysdLogVal(size); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_CLOSE() do { LOG_LOAD_TXT_("[LOAD] close"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_DONE() do { LOG_LOAD_TXT_("[LOAD] done"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_READ_BEGIN(pages) do { LOG_LOAD_TXT_("[LOAD] read p="); easysdLogVal(pages); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_READ_RESULT_(status, pages, bytes, pad) do { \
-      LOG_LOAD_TXT_("[LOAD] read " status " p="); easysdLogVal(pages); \
-      LOG_LOAD_TXT_(" b="); easysdLogVal(bytes); \
-      LOG_LOAD_TXT_(" pad="); easysdLogVal(pad); easysdLogNewline(); \
-    } while(0)
-    #define LOG_LOAD_READ_OK(pages, bytes, pad) LOG_LOAD_READ_RESULT_("ok", pages, bytes, pad)
-    #define LOG_LOAD_READ_EOF(pages, bytes, pad) LOG_LOAD_READ_RESULT_("eof", pages, bytes, pad)
-    #define LOG_LOAD_READ_STALL(pages, bytes, pad) LOG_LOAD_READ_RESULT_("stall", pages, bytes, pad)
-    #define LOG_LOAD_READ_NO_FILE() do { LOG_LOAD_TXT_("[ERR ][LOAD] read no file"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_INFO_NO_FILE() do { LOG_LOAD_TXT_("[ERR ][LOAD] info no file"); easysdLogNewline(); } while(0)
-    #define LOG_LOAD_SD_FAIL() do { LOG_LOAD_TXT_("[ERR ][LOAD] sd fail"); easysdLogNewline(); } while(0)
-  #else
-    #define LOG_LOAD_MENU() ((void)0)
-    #define LOG_LOAD_LAUNCH(name, size) ((void)0)
-    #define LOG_LOAD_PATH(path) ((void)0)
-    #define LOG_LOAD_OPEN(name) ((void)0)
-    #define LOG_LOAD_OPEN_OK() ((void)0)
-    #define LOG_LOAD_OPEN_FAIL() ((void)0)
-    #define LOG_LOAD_INFO_SIZE(size) ((void)0)
-    #define LOG_LOAD_CLOSE() ((void)0)
-    #define LOG_LOAD_DONE() ((void)0)
-    #define LOG_LOAD_READ_BEGIN(pages) ((void)0)
-    #define LOG_LOAD_READ_RESULT_(status, pages, bytes, pad) ((void)0)
-    #define LOG_LOAD_READ_OK(pages, bytes, pad) ((void)0)
-    #define LOG_LOAD_READ_EOF(pages, bytes, pad) ((void)0)
-    #define LOG_LOAD_READ_STALL(pages, bytes, pad) ((void)0)
-    #define LOG_LOAD_READ_NO_FILE() ((void)0)
-    #define LOG_LOAD_INFO_NO_FILE() ((void)0)
-    #define LOG_LOAD_SD_FAIL() ((void)0)
-  #endif
-
 #else
   //----------------------------------------------------------------------------
   // RELEASE BUILD (silent) — zero overhead
@@ -272,23 +188,6 @@
   #define LOGEV(cat, fmt, ...)  ((void)0)
   #define LOGIV(cat, fmt, ...)  ((void)0)
   #define LOG_TRACE(code)       ((void)0)
-  #define LOG_LOAD_MENU()       ((void)0)
-  #define LOG_LOAD_LAUNCH(name, size) ((void)0)
-  #define LOG_LOAD_PATH(path)   ((void)0)
-  #define LOG_LOAD_OPEN(name)   ((void)0)
-  #define LOG_LOAD_OPEN_OK()    ((void)0)
-  #define LOG_LOAD_OPEN_FAIL()  ((void)0)
-  #define LOG_LOAD_INFO_SIZE(size) ((void)0)
-  #define LOG_LOAD_CLOSE()      ((void)0)
-  #define LOG_LOAD_DONE()       ((void)0)
-  #define LOG_LOAD_READ_BEGIN(pages) ((void)0)
-  #define LOG_LOAD_READ_RESULT_(status, pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_OK(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_EOF(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_STALL(pages, bytes, pad) ((void)0)
-  #define LOG_LOAD_READ_NO_FILE() ((void)0)
-  #define LOG_LOAD_INFO_NO_FILE() ((void)0)
-  #define LOG_LOAD_SD_FAIL()    ((void)0)
 
 #endif // EASYSD_DEBUG_SERIAL || EASYSD_RELEASE_LOG
 

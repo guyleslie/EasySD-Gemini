@@ -11,6 +11,9 @@
 #define ENTRY_TYPE_WAV  0x09
 #define ENTRY_TYPE_CVD  0x0A
 
+// ENTRY_TYPE_* by the extension of a file name, in any case.
+uint8_t EntryTypeFromName(const char* name);
+
 class DirFunction {
 
   protected:
@@ -26,7 +29,6 @@ class DirFunction {
     unsigned int count;
     unsigned int currentIndex;
 
-    void ReInit(void);
     // Enter currentPath again from the root: proves it still exists and
     // recounts it. Falls back to the root.
     bool Reopen(char* scratch);  // 64 bytes, also for GoBack and ChangeDirectoryBasename
@@ -42,7 +44,6 @@ class DirFunction {
     // (null-overwrites slashes during iteration); caller's buffer must be
     // mutable.  No internal copy — saves 64 bytes of stack per call.
     bool NavigateToPath(char* absPath);
-    const char* GetCurrentPath() const;
     void CloseDirHandle();
 
     // Resolve a (possibly LFN) basename to its 8.3 short filename (SFN).
@@ -66,7 +67,6 @@ class DirFunction {
     char currentFileName[32];
     uint16_t currentDirIdx; // FAT dir-entry index of the last Iterate() result
     uint8_t IsDirectory;
-    uint8_t IsFinished;
     uint8_t InSubDir;
 };
 

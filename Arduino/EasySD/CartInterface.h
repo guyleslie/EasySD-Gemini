@@ -1,5 +1,4 @@
 #ifndef _CARTINTERFACE_
-
 #define _CARTINTERFACE_
 #include "Arduino.h"
 #include "EasySD.h"
@@ -18,7 +17,7 @@
 #define NMI 8    // D8 -> C64 /NMI (open-collector: LOW = drive, HIGH = release)
 #define RESET 9  // D9 -> C64 /RESET (open-collector: LOW = drive, HIGH = release)
 #define SEL A6         // A6 — analog-only local MENU button input; 10k pull-up to +5V, switch to GND
-#define PHI2 A4        // A4 <- C64 PHI2 clock (INPUT, optional; not used by default)
+#define PHI2 A4        // A4 <- C64 PHI2 clock (INPUT; wired, not read by the firmware)
 // A7 (pin 21): NC on PCB — not driven by firmware
 // A5 = IRQ input from C64 cartridge port (future use — not yet read in firmware)
 
@@ -41,11 +40,7 @@ __attribute__((always_inline)) inline void SetStreamNext(uint8_t value) {
   GPIOR1 = (PORTD ^ value) & 0xF0;
   GPIOR2 = (PORTC ^ value) & 0x0F;
 }
-inline bool phi2Read() { return digitalRead(PHI2) != LOW; }
 
-#define ONE 1
-#define ZERO 0
-#define BIT_WAITING  0
 #define BIT_STARTED 1
 #define BIT_ZERO_END 2
 #define BIT_ONE_END 3
@@ -58,40 +53,32 @@ inline bool phi2Read() { return digitalRead(PHI2) != LOW; }
 #define IDENTIFIER_1_OK 1
 #define IDENTIFIER_2_OK 2
 #define IDENTIFIER_3_OK 3
-#define GOT_COMMAND_BYTE 4
 #define IN_TRANSMISSION 5
-
-
 
 class CartInterface {
 
  protected:
-  //static ByteQueue readQueue;
   uint8_t transferIndex;
-  //unsigned char transferBufferIndex;
-  //static const unsigned char bytesPerNMI = 1;   
 
- 
   void SetAddressPinsOutput();
   void IOSetup();
  public :
   static const uint8_t TransferMode = 0;
-  void Init();  
-  void SetPage(unsigned char value);   
+  void Init();
+  void SetPage(unsigned char value);
   void ResetC64();
   void TransmitByteSlow(unsigned char val);
   void ResetIndex();
   void EnableCartridge();
   void DisableCartridge();
   void EnterBasicSafeMode();
-  void ReleaseToBasic(bool pulseReset);
+  void ReleaseToBasic();
   bool ExternalResetActive();
   void ResetLow();
   void ResetHigh();
   void NmiLow();
-  void NmiHigh();  
+  void NmiHigh();
   void TransmitByteFast(unsigned char val);
-  void TransmitByteFastMK3(unsigned char val);  // 35µs delay: 22133 Hz > C64 21894 Hz
   void ResetReceive();
   void ResetReceiveNoStateChange();
   void StartListening();
@@ -102,9 +89,9 @@ class CartInterface {
 
   void SoftStartListening();
   void SoftEndListening();
- 
-  int16_t Read();  
-  uint8_t ReceiveHandler();    
+
+  int16_t Read();
+  uint8_t ReceiveHandler();
 };
 
 #endif

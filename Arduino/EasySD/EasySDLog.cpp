@@ -105,13 +105,10 @@ static const char kCatSys[]   PROGMEM = "[SYS] ";
 static const char kCatSd[]    PROGMEM = "[SD] ";
 static const char kCatDir[]   PROGMEM = "[DIR] ";
 static const char kCatFile[]  PROGMEM = "[FILE] ";
-static const char kCatPrg[]   PROGMEM = "[PRG] ";
-static const char kCatProto[] PROGMEM = "[PROTO] ";
-static const char kCatErr[]   PROGMEM = "[ERR] ";
 
 // Index order must match the LOGCAT_* values in EasySDLog.h.
 static const char* const kCats[] PROGMEM = {
-  kCatSys, kCatSd, kCatDir, kCatFile, kCatPrg, kCatProto, kCatErr
+  kCatSys, kCatSd, kCatDir, kCatFile
 };
 
 // One formatter for every line. A plain message is a format without '%', so

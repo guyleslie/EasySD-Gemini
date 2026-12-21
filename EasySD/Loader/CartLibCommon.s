@@ -1,9 +1,7 @@
 .include "Common/System.inc"
 .include "Common/EasySD.inc"
 
-CARTRIDGENMIHANDLERX1 	= $80af
-CARTRIDGENMIHANDLERX4	= $80a0
-CARTRIDGENMIHANDLERX8 	= $808c
+CARTRIDGENMIHANDLERX1 	= $80af		; the NMI receive handler in IRQLoader.65s
 
 ; ============================================================
 ; CARTRIDGE ROM VERSION CONFIGURATION

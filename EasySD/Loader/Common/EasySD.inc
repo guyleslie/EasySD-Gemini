@@ -2,22 +2,14 @@
 ; It contains EasySD cartridge-specific constants.
 
 ; EasySD Commands
-COMMAND_READ_FILE         = 78
 COMMAND_OPEN_FILE         = 2
 COMMAND_CLOSE_FILE        = 3
-COMMAND_WRITE_FILE        = 4
-COMMAND_DELETE_FILE       = 5
 COMMAND_SEEK_FILE         = 6
-COMMAND_LONG_SEEK_FILE    = 7
 COMMAND_GET_INFO_FOR_FILE = 8
 COMMAND_GET_PATH          = 9
 COMMAND_READ_DIR 	  = 10
-COMMAND_CHANGE_DIR 	  = 11
-COMMAND_DELETE_DIR 	  = 12
-COMMAND_CREATE_DIR 	  = 13
-; 20, 21, 22 retired: SET_PORT / SET_IO / SET_SOURCE were never sent by the
-; C64 and are handled by no Arduino command case. Numbers kept reserved so a
-; future command does not silently reuse them.
+; Retired, do not reuse: 4, 5, 7, 11, 12, 13 (write, delete, 32-bit seek,
+; change/delete/create directory by name), 20, 21, 22 and 27.
 COMMAND_INVOKE_WITH_NAME  = 23
 COMMAND_INVOKE_WITH_INDEX = 24   ; Menu-only PRG launch by page + row index
 COMMAND_STREAM		  = 25
@@ -26,15 +18,12 @@ COMMAND_END_TALKING  	  = 30
 COMMAND_EXIT_TO_MENU  	  = 31
 COMMAND_CHANGE_DIR_INDEX  = 33   ; Menu-only directory change by page + row index
 COMMAND_GET_MEMORY_STATUS = 34   ; Menu-only bottom status memory summary
-
 COMMAND_GET_MEDIA_PATH    = 35   ; page + row -> full media path
 
 ; Error codes PROT_WaitProcessing returns in A with carry set.
 ; Must match the response codes in Arduino/EasySD/CartApi.h.
-ERR_NOT_INITIALIZED       = $01
 ERR_FILE_NOT_FOUND        = $02
 ERR_FILE_CANNOT_BE_OPENED = $03
-ERR_FILE_IS_NOT_OPENED    = $04
 ERR_CANT_SEEK             = $08
 ERR_INVALID_ARGUMENT      = $09
 ERR_DIR_NOT_FOUND         = $0B
@@ -53,31 +42,12 @@ EASYSD_API_VERSION        = 4
 DIR_PAGE_LAST             = $FF
 
 ; Other EasySD constants
-SOURCE_TYPE_SD  	  = 1
-SOURCE_TYPE_HTTP  	  = 2
-SOURCE_TYPE_FTP  	  = 3
 SEEK_DIRECTION_START	  = 0
-SEEK_DIRECTION_CURRENT    = 1
-SEEK_DIRECTION_END	  = 2
-; Cartridge status
-CARTRIDGE_READY 	  = $00
-CARTRIDGE_PROCESSING	  = $01
-CARTRIDGE_FILE_IO_ERROR	  = $02
-CARTRIDGE_PROCESS_OK	  = $80
 
-; KERNAL replacement stuff
+; KERNAL file name, for PROT_SetName
 KERNAL_FILENAME_LENGTH	  = $B7
 KERNAL_FILENAME_HIGH	  = $BC
 KERNAL_FILENAME_LOW	  = $BB
-KERNAL_LOGICAL_NUMBER	  = $B8
-KERNAL_DEVICE_NUMBER	  = $BA
-KERNAL_SECONDARY_ADDRESS  = $B9
-KERNAL_STATUS 		  = $90
-
-; Aliases for convenience
-FILE_LENGTH               = KERNAL_FILENAME_LENGTH
-FILENAME_LOW              = KERNAL_FILENAME_LOW
-FILENAME_HIGH   	  = KERNAL_FILENAME_HIGH
 
 ; Video stream markers, one before every VIDEO_CHUNK bytes. Must match
 ; VIDEO_READY / VIDEO_CHUNK in Arduino/EasySD/CartApi.h.

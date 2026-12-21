@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 """
-EasySD - Unified Professional Build System
+EasySD build system
 
 Supports C64 and Arduino builds from a single command-line interface.
 
@@ -20,11 +20,6 @@ Usage Examples:
   python build.py arduino-upload-isp   # Upload via ISP (USBtinyISP)
   python build.py arduino-upload-isp --debug  # Upload Arduino debug firmware (SERIAL ON)
   python build.py arduino-monitor COM4 # Serial monitor (57600 baud)
-  python build.py arduino-clean        # Clean Arduino temp files
-
-Author: Claude Sonnet 4.5 (POST-SPRINT6)
-Version: 3.0.0
-Date: 2025-12-26
 """
 
 from __future__ import annotations
@@ -224,23 +219,26 @@ def ensure_dirs(ctx: Context) -> None:
     ctx.plugins_out_dir.mkdir(exist_ok=True)
 
 
+def remove_tree(path: Path) -> None:
+    """Delete a directory. OneDrive may hold locks on empty directories: then
+    remove the files and leave what is still locked."""
+    if not path.exists():
+        return
+    clear_hidden_tree(path)
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        for root, dirs, files in os.walk(path, topdown=False):
+            for remove, names in ((os.remove, files), (os.rmdir, dirs)):
+                for name in names:
+                    try:
+                        remove(os.path.join(root, name))
+                    except OSError:
+                        pass
+
+
 def reset_dir(path: Path) -> None:
-    if path.exists():
-        clear_hidden_tree(path)
-        try:
-            shutil.rmtree(path)
-        except PermissionError:
-            for root, dirs, files in os.walk(path, topdown=False):
-                for f in files:
-                    try:
-                        os.remove(os.path.join(root, f))
-                    except OSError:
-                        pass
-                for d in dirs:
-                    try:
-                        os.rmdir(os.path.join(root, d))
-                    except OSError:
-                        pass
+    remove_tree(path)
     path.mkdir(parents=True, exist_ok=True)
 
 
@@ -325,7 +323,6 @@ def prepare_arduino_cli_paths(ctx: Context, profile: str) -> tuple[Path, Path]:
     Use ASCII-only temp paths for Arduino CLI build output.
     AVR binutils may fail on non-ASCII working paths (e.g. "Asztali gép").
     """
-    import tempfile
     temp_root = Path(tempfile.gettempdir()) / "easysd_arduino_cli"
     build_path = temp_root / profile
     reset_dir(build_path)
@@ -346,7 +343,9 @@ def _resolve_menu_artifact(ctx: Context, preferred_menu_name: str) -> Path:
 
 
 def _collect_plugin_artifacts(ctx: Context) -> list[Path]:
-    return sorted(ctx.plugins_out_dir.glob("*.prg"))
+    # Not a glob: the build directory may still hold a plugin that is gone.
+    built = (ctx.plugins_out_dir / f"{name}.prg" for _, _, name in PLUGIN_MATRIX)
+    return sorted(path for path in built if path.exists())
 
 
 def stage_sd_content_bundle(ctx: Context, preferred_menu_name: str, dst_root: Path | None = None, clean: bool = True) -> Path:
@@ -721,7 +720,7 @@ def count_regex_in_files(files: Iterable[Path], pattern: re.Pattern[str]) -> int
 
 def prebuild_checks(ctx: Context) -> None:
     """
-    Python port of PreBuild.bat:
+    The include chain (64tass has no include guards):
     - CartZpMap.inc must be included exactly once and only from
       Loader/CartLibStream.s.
     - CartLibCommon.s must be included exactly once and only from Loader/CartLib.s.
@@ -747,13 +746,13 @@ def prebuild_checks(ctx: Context) -> None:
         print(f"ERROR: CartZpMap.inc include count is {cnt_zpmap} (expected: 1 — CartLibStream.s)")
         failed = True
     if cnt_zpmap_stream != 1:
-        print(f"ERROR: CartZpMap.inc must be included from Loader/CartLibStream.s (expected: 1 match there)")
+        print("ERROR: CartZpMap.inc must be included from Loader/CartLibStream.s (expected: 1 match there)")
         failed = True
     if cnt_common != 1:
         print(f"ERROR: CartLibCommon.s include count is {cnt_common} (expected: 1)")
         failed = True
     if cnt_common_root != 1:
-        print(f"ERROR: CartLibCommon.s must be included from Loader/CartLib.s (expected: 1 match there)")
+        print("ERROR: CartLibCommon.s must be included from Loader/CartLib.s (expected: 1 match there)")
         failed = True
 
     plugin_sources = iter_sources(ctx.irq_root / "Plugins", ["*.s", "*.inc"])
@@ -780,29 +779,11 @@ PLUGIN_MATRIX = [
     ("Plugins/CvdPlayer",               "CvdPlayer.s",        "cvdplugin"),
     ("Plugins/KoalaDisplayer",          "KoalaDisplayer.s",   "koaplugin"),
     ("Plugins/WavPlayer",               "WavPlayer.s",        "wavplugin"),
-    ("Loader/Bridges/KernalBridge",     "KernalBridge.s",     "prgplugin"),
 ]
 
 def clean(ctx: Context) -> None:
-    if ctx.build_dir.exists():
-        print("[CLEAN] Removing C64 build artifacts...")
-        clear_hidden_tree(ctx.build_dir)
-        try:
-            shutil.rmtree(ctx.build_dir)
-        except PermissionError:
-            # OneDrive may hold locks on empty dirs — remove files first,
-            # then retry directories ignoring any still-locked empty dirs.
-            for root, dirs, files in os.walk(ctx.build_dir, topdown=False):
-                for f in files:
-                    try:
-                        os.remove(os.path.join(root, f))
-                    except OSError:
-                        pass
-                for d in dirs:
-                    try:
-                        os.rmdir(os.path.join(root, d))
-                    except OSError:
-                        pass
+    print("[CLEAN] Removing C64 build artifacts...")
+    remove_tree(ctx.build_dir)
     print("[CLEAN] Done.")
 
 
@@ -829,7 +810,6 @@ def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_pr
     run_cmd(
         [
             tass, "-c", "--long-branch",
-            "-D", "DEBUG=0",
             str(menu_src),
             "-o", str(out_prg),
             "--labels", str(labels),
@@ -881,7 +861,7 @@ def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_pr
 
         if ctx.arduino_root.exists():
             shutil.copyfile(flashlib_h, ctx.arduino_root / "FlashLib.h")
-            print(f"[CORE] Copied to: Arduino/EasySD/FlashLib.h")
+            print("[CORE] Copied to: Arduino/EasySD/FlashLib.h")
 
             # Generate BuildConfig.h based on target
             arduino_generate_buildconfig(ctx, debug_mode=bool(arduino_debug), release_log=release_log)
@@ -908,8 +888,7 @@ def build_plugins(ctx: Context, *, ensure_core_prereq: bool = True) -> None:
     for rel_path, asm_file, out_base in PLUGIN_MATRIX:
         src = ctx.irq_root / rel_path / asm_file
         if not src.exists():
-            print(f"WARNING: Plugin source not found: {src}")
-            continue
+            raise SystemExit(f"ERROR: Plugin source not found: {src}")
 
         out_prg = ctx.plugins_out_dir / f"{out_base}.prg"
         labels = ctx.sym_dir / f"{out_base}.txt"
@@ -918,7 +897,6 @@ def build_plugins(ctx: Context, *, ensure_core_prereq: bool = True) -> None:
         run_cmd(
             [
                 tass, "-c", "--long-branch",
-                "-D", "DEBUG=0",
                 str(src),
                 "-o", str(out_prg),
                 "--labels", str(labels),
@@ -933,7 +911,7 @@ def build_plugins(ctx: Context, *, ensure_core_prereq: bool = True) -> None:
 
 
 # ============================================================================
-# Arduino Build Functions (NEW - POST-SPRINT6)
+# Arduino Build Functions
 # ============================================================================
 
 ARDUINO_FQBN = "arduino:avr:nano:cpu=atmega328"  # Arduino Nano (ATmega328P)
@@ -956,7 +934,7 @@ def arduino_setup(ctx: Context) -> None:
     print("="*70)
 
     # Update core index
-    print("\n[1/4] Updating board index...")
+    print("\n[1/3] Updating board index...")
     run_arduino_cli(cli_exe, ["core", "update-index"])
 
     # Install Arduino AVR boards
@@ -1031,39 +1009,22 @@ def arduino_compile(ctx: Context, debug_mode: bool = False, output_dir: Path = N
         "--build-property", f"upload.maximum_size={ARDUINO_FLASH_MAX}",
     ]
 
-    # Keep HardwareSerial buffers small in every firmware profile. The release
-    # build does not use Serial at all, but the AVR core still reserves the
-    # default 64B TX + 64B RX buffers unless these macros are set. Recovering
-    # that SRAM materially improves stack headroom on ATmega328/Nano.
-    serial_buffer_flags = "-DSERIAL_TX_BUFFER_SIZE=16 -DSERIAL_RX_BUFFER_SIZE=2"
-
     if debug_mode:
         # Log categories enabled in debug build (deploy-serial-debug.bat workflow):
         #   SYS=1   protocol/session/launch/menu transfer, boot reset cause
         #   SD=1    SD card errors, with SdFat error code/data
         #   DIR=1   directory navigation and paging (page base, watermark)
         #   FILE=1  file open (with name) / open failure / close
-        #   LOAD=0  legacy [LOAD] lines, duplicated by the SYS/FILE lines
         #   STREAM=1 WAV/CVD stream summary, logged when the stream is over
-        #   PRG=0   PRG-loader internal traces
-        #   PROTO=0 reserved category, no log calls in code
         #   TS=1    millis() timestamp at the start of every line
         #   TRACE=1 event pulses on D0 for the logic analyzer
         # See Arduino/EasySD/EasySDLog.h for the full list of LOG_ENABLE_* flags.
         log_flags = (
             "-DLOG_ENABLE_SYS=1 -DLOG_ENABLE_SD=1 -DLOG_ENABLE_DIR=1 "
-            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_LOAD=0 -DLOG_ENABLE_STREAM=1 "
-            "-DLOG_ENABLE_PRG=0 -DLOG_ENABLE_PROTO=0 "
+            "-DLOG_ENABLE_FILE=1 -DLOG_ENABLE_STREAM=1 "
             "-DLOG_ENABLE_TS=1 -DLOG_ENABLE_TRACE=1"
         )
-        common_flags = f"{serial_buffer_flags} {log_flags}"
-    else:
-        common_flags = serial_buffer_flags
-
-    compile_args += [
-        "--build-property", f"compiler.cpp.extra_flags={common_flags}",
-        "--build-property", f"compiler.c.extra_flags={common_flags}",
-    ]
+        compile_args += ["--build-property", f"compiler.cpp.extra_flags={log_flags}"]
 
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -1164,20 +1125,19 @@ def resolve_existing_arduino_hex(ctx: Context) -> Path:
     return hex_file
 
 
-def arduino_upload_isp(ctx: Context, sck_period: int = 10, debug_mode: bool = False,
+def arduino_upload_isp(ctx: Context, sck_period: int = 2, debug_mode: bool = False,
                        release_log: bool = False, use_existing: bool = False) -> None:
     """Upload Arduino sketch via ISP programmer (USBTinyISP).
 
     Always sets BOOTRST=1 (hfuse 0xDB) so the CPU starts from $0000 (application)
     with no bootloader. Optiboot is intentionally unsupported — its ~1-2s boot
-    window leaves /RESET and EXROM floating, which breaks the EasySD cold-boot
-    sequence that must hold the C64 in reset until the AVR is fully initialised.
+    window leaves /EXROM floating while the C64 starts on its own reset, so the
+    KERNAL can find the cartridge and end up in the ROML loader.
     """
     if use_existing:
         hex_file = resolve_existing_arduino_hex(ctx)
         size = None
     else:
-        import tempfile
         output_dir = Path(tempfile.gettempdir()) / "easysd_isp_output"
         reset_dir(output_dir)
         size = arduino_compile(ctx, debug_mode=debug_mode, output_dir=output_dir, release_log=release_log)
@@ -1192,7 +1152,7 @@ def arduino_upload_isp(ctx: Context, sck_period: int = 10, debug_mode: bool = Fa
     print("="*70)
     print(f"  HEX:        {hex_file.name}")
     print(f"  Source:     {'existing build artifact' if use_existing else 'fresh compile'}")
-    print(f"  Programmer: usbtinyisp")
+    print("  Programmer: usbtinyisp")
     print(f"  SCK period: {sck_period} µs  ({1000 // sck_period} kHz)")
     print(f"  DEBUG_SERIAL: {'ON' if debug_mode else ('RELEASE_LOG' if release_log else 'OFF')}")
     print("="*70)
@@ -1268,17 +1228,6 @@ def arduino_list_ports(ctx: Context) -> None:
     run_arduino_cli(cli_exe, ["board", "list"])
 
 
-def arduino_clean(ctx: Context) -> None:
-    """Clean Arduino temp files"""
-    cli_exe = find_arduino_cli(ctx)
-    print("\n[ARDUINO-CLEAN] Cleaning temporary files...")
-
-    # arduino-cli compile creates temp directories, but we can delete sketch build cache
-    # The cache is typically in user's temp directory, managed by arduino-cli
-    print("[ARDUINO-CLEAN] Sketch cache is managed by arduino-cli automatically.")
-    print("[ARDUINO-CLEAN] Use 'arduino-cli cache clean' for deep clean if needed.")
-
-
 # ============================================================================
 # Argument Parsing
 # ============================================================================
@@ -1286,7 +1235,7 @@ def arduino_clean(ctx: Context) -> None:
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="build.py",
-        description="EasySD Unified Professional Build System",
+        description="EasySD build system",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1320,7 +1269,7 @@ Examples:
             "test", "harness",
             # Arduino operations
             "arduino-setup", "arduino-compile", "arduino-upload-isp",
-            "arduino-monitor", "arduino-list-ports", "arduino-clean", "arduino-size",
+            "arduino-monitor", "arduino-list-ports", "arduino-size",
             # SD card deploy
             "sd-deploy", "sd-content",
         ],
@@ -1415,10 +1364,6 @@ def main(argv: Sequence[str]) -> int:
 
     if args.target == "arduino-list-ports":
         arduino_list_ports(ctx)
-        return 0
-
-    if args.target == "arduino-clean":
-        arduino_clean(ctx)
         return 0
 
     if args.target == "arduino-size":
@@ -1548,7 +1493,7 @@ def main(argv: Sequence[str]) -> int:
             include_upload=(not args.skip_arduino),
         )
         print("==============================================================")
-        print(f"BUILD SUCCESSFUL (RELEASE)")
+        print("BUILD SUCCESSFUL (RELEASE)")
         print(f"Output: {ctx.build_dir / menu_prg_name}")
         print(f"SD bundle: {ctx.build_dir / 'sd-content'}")
         if not args.skip_arduino:

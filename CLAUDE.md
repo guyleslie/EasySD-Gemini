@@ -63,7 +63,7 @@ deploy-serial-debug.bat
 **Arduino upload notes:**
 - `arduino-upload-isp` uses USBtinyISP programmer (ISP only — no bootloader). USB serial upload is intentionally unsupported because any bootloader's startup window breaks the EasySD cold-boot sequence.
 - ISP SCK speed: `--isp-sck 2` (500 kHz, default) for chips with existing firmware; `--isp-sck 100` (10 kHz, ~8 min) for blank/bricked chips
-- **Debug flash budget:** `--debug` = 31516 B / 32768 B (96%, 1252 B free), RAM 1483 B (565 B free). For cold-boot timing, flash with `arduino-upload-isp` (see the flash budget rule below). EASYSD_DEBUG_SERIAL gates all log output; the `h`/`m` interactive console and the standalone self-test/protocol-test suites have been removed. `Tools/build.py` enables SYS/SD/DIR/FILE (plus ERR), the millisecond timestamp (`LOG_ENABLE_TS`), the WAV/CVD stream summary (`LOG_ENABLE_STREAM`) and the D0 TRACE pin (`LOG_ENABLE_TRACE`) for debug builds; LOAD/PRG/PROTO stay off. Values go into the same line through `LOGIV`/`LOGEV` (PROGMEM format string, `%u %d %x %s`, `%S` for a PROGMEM string, `%l` with `LOG_U32()`, at most two values) — there is no separate raw-print path. Logging goes through a polled TX-only UART (`EasySDLog.cpp`), not HardwareSerial — the silent release build does not link HardwareSerial at all, so using it would charge the debug build ~600 B flash and ~65 B RAM for the Print vtable, both USART ISRs and the ring buffers.
+- **Debug flash budget:** `--debug` = 27120 B / 32768 B (82%, 5648 B free), RAM 1462 B (586 B free). For cold-boot timing, flash with `arduino-upload-isp` (see the flash budget rule below). EASYSD_DEBUG_SERIAL gates all log output; the `h`/`m` interactive console and the standalone self-test/protocol-test suites have been removed. `Tools/build.py` enables SYS/SD/DIR/FILE (plus ERR), the millisecond timestamp (`LOG_ENABLE_TS`), the WAV/CVD stream summary (`LOG_ENABLE_STREAM`) and the D0 TRACE pin (`LOG_ENABLE_TRACE`) for debug builds. Values go into the same line through `LOGIV`/`LOGEV` (PROGMEM format string, `%u %d %x %s`, `%S` for a PROGMEM string, `%l` with `LOG_U32()`, at most two values) — there is no separate raw-print path. Logging goes through a polled TX-only UART (`EasySDLog.cpp`), not HardwareSerial — the silent release build does not link HardwareSerial at all, so using it would charge the debug build ~600 B flash and ~65 B RAM for the Print vtable, both USART ISRs and the ring buffers.
 
 ## Architecture
 
@@ -92,8 +92,8 @@ CartLibStream.s → CartLibHi.s → CartLib.s → CartLibCommon.s → System.inc
 Plugins include the highest-level wrapper they need. For most plugins: `CartLibStream.s`.
 
 **Macro tiers — this distinction is critical:**
-- **Tier 1 — `SystemMacros.s`**: `#SETBANK`, `#WAITFOR`, `#SAVEREGS`/`#RESTOREREGS`, `#READCART`, `#READCART_MODULATED`, `#EXITKEY_INIT`/`#EXITKEY_POLL` — pulled in automatically via `CartLib.s` (line 16), forward-referenceable across the include chain
-- **Tier 2 — `APIMacros.s`**: `#OPENFILE`, `#GETFILEINFO`, `#EXTRACTFILESIZE`, `#CLOSEFILE`, `#SETADDR` — must be explicitly `#include`d at the top of any file that uses them; **not** in `SystemMacros.s` to avoid duplicate macro errors
+- **Tier 1 — `SystemMacros.s`**: `#SETBANK`, `#WAIT_TRANSFER_DONE`, `#EXITKEY_INIT`/`#EXITKEY_POLL` — pulled in automatically via `CartLib.s` (line 16), forward-referenceable across the include chain
+- **Tier 2 — `APIMacros.s`**: `#GETFILEINFO`, `#SETADDR`, `#LOADMEDIAPATH` — must be explicitly `#include`d at the top of any file that uses them; **not** in `SystemMacros.s` to avoid duplicate macro errors
 
 ### Zero Page Map (`EasySD/Loader/CartZpMap.inc`)
 
@@ -102,9 +102,7 @@ Single source of truth for all ZP allocation. All labels use `ZP_` prefix.
 | Addresses | Purpose |
 |-----------|---------|
 | `$64-$77` | Low-level communication (ZP_IRQ_DATA_LOW/HIGH, ZP_IRQ_STATUS, etc.) |
-| `$80-$87` | LoadFileBySize API — strictly reserved, never reuse |
-| `$8B-$8E` | Menu filename/extension display temps (`ZP_MENU_EXT_DOTPOS`, `ZP_MENU_EXT_CH0..CH2`) — owned by `PRINTASCIIFILENAME`; free for plugins, which run after the menu is gone |
-| `$90-$95` | StreamLargeFile (ZP_STREAM_TARGET_ADDR_LO/HI, ZP_STREAM_BYTES_REMAIN_0..3) |
+| `$8B` | Menu filename display temp (`ZP_MENU_STEM_END`) — owned by `PRINTASCIIFILENAME`; free for plugins, which run after the menu is gone |
 | `$FB/$FC` | NAMELOW/NAMEHIGH — navigation indirect pointer — **never use as temp** |
 | `$FD/$FE` | COLLOW/COLHIGH — color RAM indirect pointer — **never use as temp** |
 
@@ -115,25 +113,24 @@ Plugin-specific temporaries: use `$FB-$FE` range carefully given the above const
 Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card. Plugins must:
 - Save VIC/CPU state on entry (`SAVESTATE` pattern)
 - Exit via `JSR PROT_ExitToMenu`, inside a session: after a stream the firmware has closed it, so `PROT_StartTalking` first; never after `PROT_EndTalking`, which the firmware answers by ignoring the command. The three media plugins leave on RUN/STOP, SPACE or RETURN (`#EXITKEY_INIT`/`#EXITKEY_POLL`: the CIA1 matrix, no KERNAL, 19 cycles while no key is down, a key already down at the start counts only after it went up) and at the end of their media. The CVD player polls only while it waits for a free bitmap; the WAV player's main loop is a JMP to itself that its IRQ points at the key check every 256 samples. Neither costs picture rate or sample timing
-- Use `ERROR_GATE` macro after file operations
-- Use `LoadFileBySize` for loading; audio streaming via `JSR PROT_Stream` (SafeStream removed)
-- Receive NMI pages (file info, file reads, directory pages) with the display off from the frame before: a badline holds the ROML handler up to 43 cycles, past the AVR's next byte (~61 cycles), which then lands in this byte's place. `PROT_GetInfoForFile` and the menu's `PROT_GetCurrentPath` blank the display themselves and restore it; the PC harness fails any scenario in which a handler reads late.
+- Check the carry flag after file operations: set = failed, the error code in A
+- Audio streaming via `JSR PROT_Stream`
+- Receive NMI pages (file info, directory pages) with the display off from the frame before: a badline holds the ROML handler up to 43 cycles, past the AVR's next byte (~61 cycles), which then lands in this byte's place. `PROT_GetInfoForFile` and the menu's `PROT_GetCurrentPath` blank the display themselves and restore it; the PC harness fails any scenario in which a handler reads late.
 - Draw only while nothing is shown: `JSR PROT_HideDisplay` before, `JSR PROT_EnableDisplay` after. The VIC takes DEN over in line $30, so after `PROT_DisableDisplay` alone the current picture stays up and shows what is drawn. `PROT_WaitBorder` (raster 256+) is enough for a change of up to 3000 cycles, as the menu's cursor. The harness fails a menu scenario that shows an unfinished picture.
 
 **Current plugins — all APIMacros adopted (Sprint 16, binary-verified):**
 
 | Plugin | Extension | Real HW status |
 |--------|-----------|----------------|
-| KernalBridge (PRG loader, P2TK) | `.PRG` | ✅ working |
 | WavPlayer | `.WAV` | ✅ plays; on the ARM2SID (8580 emulation, Digifix 0%) the SID 8-BIT ARM2SID line, a table measured from a recording (`Tools/sidrec`), beats SID 4-BIT by ~5 dB SINAD (2026-12-17). Mahoney's 8580 table scrambles its levels. The player picks that line itself when it detects the ARMSID, also on hardware (2026-12-20) |
 | KoalaDisplayer | Koala picture saved as `.PRG` | ✅ working (2026-12-16) |
 | CvdPlayer (CVD video player) | `.CVD` (CVD2) | ✅ plays at 15 fps (2026-12-16) |
 
-**KernalBridge** handles PRGs that load into `$C000+` via a three-phase transfer kernel (P2TK). Trigger: `ENDADDRESS > $C002`. Data tables stored at `$C003`/`$C02A` (KernalBridge gap, always-readable RAM).
+PRGs need no plugin: the firmware launches them itself (`LoadAndLaunchOpenedFile()`, `IRQLoader.65s`, `LoaderStub.65s`), up to `$FFFF`.
 
 ## Critical Arduino Constraints
 
-**ATmega328P has only 2KB SRAM** (575 B after static allocation in release, 565 B in debug). Every byte matters.
+**ATmega328P has only 2KB SRAM** (596 B after static allocation in release, 586 B in debug). Every byte matters.
 
 - **Never use `strtok()`** — causes static buffer corruption. Use manual token parsing (see `DirFunction.cpp`).
 - **Never use unbounded `strcpy()`** — always validate buffer sizes.
@@ -145,7 +142,7 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 - **Directory navigation must use relative paths from root:** `sd.chdir()` then `sd.chdir("DIRNAME")` — absolute paths fail on nested paths. `GoBack()` and `Reopen()` walk from the root segment by segment (`NavigateToPath()`), never by an absolute path.
 - **The title picture shows once per power-up:** the last byte of the transfer header (`ZP_MENU_TITLE_SHOWN`, `$72`) tells the menu to skip it on every later start (`SendMenuImage()`). Without its 1.5 s the menu's first strobe comes 72 ms after the last NMI, so the firmware must be listening by then.
 - **The menu opens where it was left:** on the page it read last, the cursor on the entry it launched there (`s_menuPage`, `s_menuRow` in `CartApi.cpp`). A new menu asks for page `DIR_PAGE_LAST` ($FF); every READ_DIR answer ends with the page sent and the cursor row. The firmware learns the row only from a launch, so the menu also keeps the row of every cursor move in C64 RAM (`KEPT_ROW`, $37FD-$37FF, with a checksum of the listing), which a reset and the menu's transfer leave alone. If the checksum matches the page just read, that row counts. `InvalidatePageEntryCache()` forgets the position along with the page boundaries: call it wherever the directory changes. A short SEL reopens the directory of the last launch (`DirFunction::Reopen()` in `TransferMenu()`), the root if it can no longer be entered or `recoverSD()` has initialized the card again. Every launch therefore leaves the CWD on the menu's directory: invoke by name goes back to it after opening a plugin from `/PLUGINS`. `OpenMenuFromSdRoot()` opens `/EASYSD.PRG` with a leading slash, which SdFat starts at the root whatever the CWD.
-- **LFN → SFN resolution before every `sd.open` / `sd.chdir` / `sd.remove` / `sd.rmdir`:** SdFat 2.x intermittently fails to open/chdir long file names with spaces or lowercase even when the entry exists; resolve the basename to its 8.3 SFN first via `dirFunc.FindFileSFN()` / `dirFunc.FindDirSFN()` (these iterate with `openNext()` + `getSFN()`). `ChangeDirectory()` already does this fallback internally on chdir failure. The SFN form (e.g. `PICBRA~1.KOA`, `KOALAP~1`) is the canonical input to all `sd.*` calls.
+- **LFN → SFN resolution before every `sd.open` / `sd.chdir`:** SdFat 2.x intermittently fails to open/chdir long file names with spaces or lowercase even when the entry exists; resolve the basename to its 8.3 SFN first via `dirFunc.FindFileSFN()` / `dirFunc.FindDirSFN()` (these iterate with `openNext()` + `getSFN()`). `ChangeDirectory()` already does this fallback internally on chdir failure. The SFN form (e.g. `PICBRA~1.KOA`, `KOALAP~1`) is the canonical input to all `sd.*` calls.
 - **SD error recovery:** After any SD error, call `recoverSD()` to reinitialize the card and resync `dirFunc`. Critical for C64 service reliability. A short SEL first proves the card is still initialized with one CSD read (`ensureCardReady()`), because a swapped or glitched card comes back idle while SdFat's cached volume state still looks valid.
 - **Cartridge idle state must be truly BASIC-safe:** hide cartridge (`EXROM` HIGH), detach the IO2 interrupt and reset receive/session state. Use the centralized `ReleaseToBasic()` / `EnterBasicSafeMode()` path instead of re-creating this sequence ad hoc: a long SEL and an external C64 reset (button or freezer, seen on D9 while the AVR is not driving it) both go through it. Otherwise a menu or plugin session survives into BASIC with `/EXROM` LOW, and the C64 either boots into the ROML loader or has `$DFxx` accesses executed as commands. The EPROM page-select pins stay outputs; the EPROM is deselected while `EXROM` is HIGH.
 - **Protocol responses must stay on the page lines long enough:** `HandleApi()` writes page 0 as soon as a handler returns, and the C64 samples `CARTRIDGE_BANK_VALUE` only every 7+ cycles. `HandleResponse()` therefore holds every error for at least 1 ms. Pass a wait of 0 for `SUCCESSFUL` only when the handler takes over the lines next (a launch, a stream). A page goes out in two halves, PORTD then PORTC 0.3 us apart, so a code with both nibbles set ($11-$14) can be read half-written: `PROT_WaitProcessing` reads an error code a second time, which the 1 ms hold makes safe. `SUCCESSFUL` ($80) and the codes below $10 change one port only.
@@ -157,7 +154,7 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 - **No active EEPROM persistence:** the current firmware does not use the Nano's internal EEPROM for boot, menu navigation, or last-directory restore. Treat any remaining EEPROM references as stale or legacy code unless reintroduced deliberately.
 - **Video stream (CvdPlayer):** `COMMAND_VIDEO_STREAM` sends the open file in 200-byte chunks (`VIDEO_CHUNK`, the two halves of the 400-byte stream buffer), each after a `VIDEO_READY` ($5A) marker; while the next half is still being read from the card, the AVR answers `VIDEO_BUSY` ($00) and the player strobes again. The player reads 14+ cycles after each `$DF00` strobe, 18 cycles a byte: at 15 pictures/s that is ~96% of the C64, so every card stall is time it barely wins back. The stream ends `VIDEO_TIMEOUT_MS` (300 ms) after the last strobe, on SEL or on a C64 reset.
 - **SRAM overlay:** IO2 (WAV) streaming, video streaming, and command argument buffers share a single union (`sharedBuf` in CartApi.cpp). These are mutually exclusive at runtime, so `max(400, 400, 130) = 400 B` instead of `930 B` (the WAV stream's two 200-byte halves, ~18 ms each at 10947 Hz). Never add a new static buffer without checking the SRAM budget.
-- **Flash budget** (measured, 2026-12-20): Release 27844 B / 32768 B (84%, 4924 B free), RAM 1473 B (575 B free). Debug 31516 B (96%, 1252 B free), RAM 1483 B (565 B free). The ceiling is the full 32 KB, not the Nano board's 30720 B: that limit reserves 2 KB for Optiboot, and EasySD has no bootloader (`ARDUINO_FLASH_MAX` in `build.py`). An image above 30720 B, as the debug build now is, therefore only works when flashed with `arduino-upload-isp`, whose chip erase also clears the stock Nano lock bits. The embedded start-up error screen (`BootError.s`, 722 B) is part of both. Debug is the tight one — the SdFat 2.3.0 LFN code is ≈4 KB heavier than the legacy 1.x copy that used to ship in `Arduino/libraries/`. Re-measure with `python Tools/build.py arduino-compile [--debug]` rather than trusting this line.
+- **Flash budget** (measured, 2026-12-21): Release 23676 B / 32768 B (72%, 9092 B free), RAM 1452 B (596 B free). Debug 27120 B (82%, 5648 B free), RAM 1462 B (586 B free). The ceiling is the full 32 KB, not the Nano board's 30720 B: that limit reserves 2 KB for Optiboot, and EasySD has no bootloader (`ARDUINO_FLASH_MAX` in `build.py`). An image above 30720 B therefore only works when flashed with `arduino-upload-isp`, whose chip erase also clears the stock Nano lock bits. The embedded start-up error screen (`BootError.s`, 722 B) is part of both. Debug is the tight one — the SdFat 2.3.0 LFN code is ≈4 KB heavier than the legacy 1.x copy that used to ship in `Arduino/libraries/`. Re-measure with `python Tools/build.py arduino-compile [--debug]` rather than trusting this line.
 
 ## Key File Locations
 
@@ -166,12 +163,11 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 | `EasySD/Loader/CartZpMap.inc` | Zero Page allocation (single source of truth) |
 | `EasySD/Loader/SystemMacros.s` | Tier 1 macros (auto-included via CartLib.s) |
 | `EasySD/Loader/APIMacros.s` | Tier 2 macros (explicit include required) |
-| `EasySD/Loader/CartLibHi.s` | High-level C64 APIs (LoadFileBySize) |
-| `EasySD/Loader/CartLibStream.s` | Streaming API (SafeStream, StreamLargeFile) |
+| `EasySD/Loader/CartLibHi.s` | High-level C64 APIs (files, directories, launches, streams) |
+| `EasySD/Loader/CartLibStream.s` | Head of the include chain: the file plugins and the menu include |
 | `EasySD/Menu/EasySD/EasySDMenu.s` | Main menu program |
 | `EasySD/Menu/EasySD/petmate frame.asm` | PETMATE frame export (edit in PETMATE, re-export here) |
 | `EasySD/Menu/BootError/BootError.s` | Start-up error screen embedded in the firmware (no card, not FAT, missing/wrong EASYSD.PRG, read error) |
-| `EasySD/Loader/Bridges/KernalBridge/KernalBridge.s` | P2TK PRG loader bridge |
 | `Arduino/EasySD/EasySD.ino` | Arduino entry point |
 | `Arduino/EasySD/CartApi.cpp` | Command routing (register new commands here) |
 | `Arduino/EasySD/DirFunction.cpp` | Directory navigation, `currentPath[64]` |
@@ -184,6 +180,6 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 
 ## Serial Debug
 
-Baud rate: 57600. Log format: `<millis> [LEVEL][CATEGORY] message` (e.g. `363 [INFO][DIR] Changed to ROOT`, `7264 [ERR ][DIR] chdir FAIL PLUGINS`); `millis()` stands still while a transfer burst runs with interrupts off. Categories: `SYS`, `SD`, `DIR`, `FILE`, `PROTO`, `PRG`, `ERR`. Enable with `arduino-compile --debug` (or `arduino-upload-isp --debug`). Category compilation is controlled by `LOG_ENABLE_*` flags in `EasySDLog.h`, and `Tools/build.py` overrides them for debug builds: only SYS/SD/DIR/FILE (plus ERR) are on. The debug build also pulses D0 at fixed events (`TRACE_*` in `EasySDLog.h`) for the logic analyzer; `python Tools/build.py harness --debug --trace` decodes them. Every refused command logs `reply error $xx` (the codes in `CartApi.h`). A WAV or CVD stream logs nothing while it runs, as a line would hold up the refill; when it is over it logs why it ended, how many buffer halves the card delivered late and the slowest refill (`docs/DEBUG_TOOLING.md` section 1.3). Never log while the receiver is between IDLE and IN_TRANSMISSION: identifier bits are decoded by polling `ReceiveHandler()`, and a ~5 ms polled UART line drops them. Real-hardware serial debug is the supported workflow: run `deploy-serial-debug.bat`, then `python Tools/build.py arduino-monitor COM4`.
+Baud rate: 57600. Log format: `<millis> [LEVEL][CATEGORY] message` (e.g. `363 [INFO][DIR] Changed to ROOT`, `7264 [ERR ][DIR] chdir FAIL PLUGINS`); `millis()` stands still while a transfer burst runs with interrupts off. Categories: `SYS`, `SD`, `DIR`, `FILE`, `STREAM`; errors carry the level `ERR`. Enable with `arduino-compile --debug` (or `arduino-upload-isp --debug`). Category compilation is controlled by `LOG_ENABLE_*` flags in `EasySDLog.h`, and `Tools/build.py` overrides them for debug builds: SYS/SD/DIR/FILE/STREAM are on. The debug build also pulses D0 at fixed events (`TRACE_*` in `EasySDLog.h`) for the logic analyzer; `python Tools/build.py harness --debug --trace` decodes them. Every refused command logs `reply error $xx` (the codes in `CartApi.h`). A WAV or CVD stream logs nothing while it runs, as a line would hold up the refill; when it is over it logs why it ended, how many buffer halves the card delivered late and the slowest refill (`docs/DEBUG_TOOLING.md` section 1.3). Never log while the receiver is between IDLE and IN_TRANSMISSION: identifier bits are decoded by polling `ReceiveHandler()`, and a ~5 ms polled UART line drops them. Real-hardware serial debug is the supported workflow: run `deploy-serial-debug.bat`, then `python Tools/build.py arduino-monitor COM4`.
 
 **Do not use the Nano USB port for cold-boot testing.** Cartridge port pin 2 (+5V) is tied directly to the Nano `5V` pin, so USB VBUS back-powers the whole C64 5V rail and the machine half-starts (ghost screen) even with its own PSU off. Use an external USB-TTL adapter on TX + GND only, VCC not connected. See `docs/DEBUG_TOOLING.md`.

@@ -2,7 +2,7 @@
 REM Full release deploy: always make a fresh release build first,
 REM then upload that exact firmware to Arduino and deploy that exact
 REM SD bundle to the card.
-REM Usage: deploy.bat
+REM Usage: deploy-release.bat
 setlocal
 
 set "STEP1=NOT RUN"

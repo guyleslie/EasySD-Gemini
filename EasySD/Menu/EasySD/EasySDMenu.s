@@ -1,12 +1,9 @@
-; Plugin supporting menu program for IrqHack64
-; 31/07/2018 - Istanbul
-
-;.enc ascii
-; How menu works
-; Micro sends this menu when user presses the button on the cartridge.
-; Different from previous version, this version uses cartridge api for the low level work.
-; It will employ plugins to react to different type of programs. (Video playing, wav playing so on.)
-
+; EasySD menu: directory browser and launcher, EASYSD.PRG on the card.
+; 31/07/2018 - Istanbul (IRQHack64)
+;
+; The firmware sends it when SEL is pressed. It reads directory pages through
+; the cartridge library, asks the firmware to launch programs, and starts
+; media files through /PLUGINS/<EXT>PLUGIN.PRG.
 
 ; --- Menu Constants ---
 DIRLOAD_PAGES    = 3
@@ -26,34 +23,12 @@ COLLOW           = $FD
 COLHIGH          = $FE
 
 ; --- Menu RAM Variables ---
-PATHBUFFER       = $033C ; FILE_PATH_BUF area ($033C-$03FB, re-used as path buffer — not tape I/O)
-
-; --- External Routine Aliases ---
-SIDPLAY          = $E003 ; SIDLOAD + 3 (SIDLOAD is from System.inc)
-
-;CURRENTDIRINDEX is a variable (see variables section)
-;CURRENTDIRINDEXSHADOW is a variable (see variables section)
+PATHBUFFER       = $033C ; the cassette buffer
 
 DELAYFRAMES	.macro
 	LDX #\1
 	JSR WAITFRAMES
 	.endm
-
-; ROM Timing Control Macros
-; Enable cartridge ROM access before reading from cartridge
-CART_ROM_ENABLE .macro
-	LDA #$37		; BASIC+KERNAL+I/O+Cartridge enabled
-	STA $01
-	.endm
-
-; Restore normal configuration after cartridge access
-CART_ROM_RESTORE .macro
-	LDA #$35		; BASIC+KERNAL+I/O enabled (standard)
-	STA $01
-	.endm
-
-
-
 
 * = $0801
 	.word (+), 2015
@@ -75,7 +50,7 @@ MENU_SIGNATURE
 MENU_START
 	LDX #$FB
 	TXS
-	JSR PREINIT
+	JSR PROT_DisableInterrupts
 	; Everything is drawn with the display off and shown when it is
 	; finished. The launcher has just turned the display on.
 	JSR PROT_HideDisplay
@@ -92,25 +67,8 @@ _title_done
 	LDA #$80
 	STA $028A		; RPTFLG: repeat only cursor/function keys (enables held UP/DOWN scrolling)
 	JSR PROT_StartTalking
-	LDA #<DIRLOAD
-	STA ZP_IRQ_API_DATA_LO
-	LDA #>DIRLOAD
-	STA ZP_IRQ_API_DATA_HI
-	LDA #DIRLOAD_PAGES	; page-based receive buffer size
-	STA ZP_IRQ_API_DATA_LENGTH
-	LDA #<(DIRREAD-1)
-	STA ZP_IRQ_API_CALLBACK_LO
-	LDA #>(DIRREAD-1)
-	STA ZP_IRQ_API_CALLBACK_HI	
-
-	TSX
-	STX $C000
-	
-	LDY #$00		
-	LDX #MAXDIRITEMS
 	LDA #DIR_PAGE_LAST		; open where the menu was left
-	
-	JSR PROT_ReadDirectory
+	JSR READ_PAGE
 	BCC _dir_ok
 	LDA #$02			; red
 	LDX #<MSG_SD_READ_ERR
@@ -118,33 +76,13 @@ _title_done
 	JSR STATUS_LINE
 	JMP _after_mem_status
 _dir_ok
+	JSR DRAW_FIRST_PAGE
 	JSR SHOW_MEMORY_STATUS
 _after_mem_status
 	JSR PROT_EnableDisplay
 
 ;Start of main loop
 INPUT_GET
-	LDA ISMUSICPLAYING	;Decide to play music or not (ISMUSICPLAYING is just a hardcoded constant)
-	BEQ SKIPMUSIC
-	LDA #$A1	
-
-;Waits until a certain raster line is reached to call the sid's play routine	
-WAITPLAYRASTER			
-	CMP $D012
-	BNE WAITPLAYRASTER
-	STA BORDER
-	JSR SIDPLAY
-	LDX #$00
-	LDY $D012
-	INY
-	INY
-WAITPLAYRASTEREND	
-	CPY $D012
-	BNE WAITPLAYRASTEREND
-	
-	STX BORDER
-
-SKIPMUSIC	
 	JSR SCNKEY		; Call kernal's key scan routine
  	JSR GETIN		; Get the pressed key by the kernal routine
   	BEQ INPUT_GET		; If zero then no key is pressed so repeat
@@ -163,10 +101,10 @@ SKIPMUSIC
   	CMP #$0D		; IF it's ENTER character
   	BEQ ENTER		; Then launch the selected item
 	JMP INPUT_GET		; If other key then leave control to the main loop
-		  	
+
 UP
 	JSR STATUS_CLEAR
-	JSR GETCURRENTROW		; X = current row
+	LDX CURRENTROW		; X = current row
 	BNE UP_MOVE			; X > 0 → normal move
 	; --- at top of page (X=0) ---
 	LDA CURPAGEINDEX		; on first page?
@@ -189,7 +127,7 @@ DOWN
 	LDA CURPAGEITEMS
 	BEQ INPUT_GET
 	JSR STATUS_CLEAR
-	JSR GETCURRENTROW		; X = current row
+	LDX CURRENTROW		; X = current row
 	INX				; tentative next row
 	CPX CURPAGEITEMS		; at end of page?
 	BNE DOWN_MOVE			; no → normal move
@@ -212,7 +150,6 @@ DOWN_MOVE
 	JSR SCROLL_DELAY
 	JMP INPUT_GET
 
-
 NEXTPAGE
 	JSR STATUS_CLEAR
 	LDX CURPAGEINDEX
@@ -221,27 +158,27 @@ NEXTPAGE
 	BCC EXECNEXT	; BCC = unsigned less-than (6502 has no BLT)
 	JMP INPUT_GET
 EXECNEXT
-	INC CURPAGEINDEX	
+	INC CURPAGEINDEX
 	JMP CHANGEPAGE
-	
-PREVPAGE  	  	  	
+
+PREVPAGE
 	JSR STATUS_CLEAR
   	LDX CURPAGEINDEX
   	BNE EXECPREV
-  	JMP INPUT_GET 
+  	JMP INPUT_GET
 EXECPREV
 	DEC CURPAGEINDEX
 CHANGEPAGE				; same directory: the header stays
 	JSR PROT_HideDisplay
 	JSR DOREADDIRECTORY
 	JMP NEWCONTENT
-	
-ENTER  	  
+
+ENTER
 
 	JSR STATUS_CLEAR
 	LDA CURPAGEITEMS
 	BEQ INPUT_GET
-	JSR GETCURRENTROW
+	LDX CURRENTROW
 	JSR ISDIRECTORY
 	BNE NODIRECTORY
 	JSR PROT_HideDisplay
@@ -286,8 +223,7 @@ RECEIVE_PATH
 	; Receive 1 page (256 bytes): path in [0..63], rest zeros
 	LDA #$01
 	STA ZP_IRQ_API_DATA_LENGTH
-	LDY #$00
-	JSR PROT_ReceiveFragmentNoCallback
+	JSR PROT_ReceiveFragment
 	; Copy first 64 bytes from PLUGIN_HEADER to PATHBUFFER
 	LDY #0
 _gcp_copy
@@ -317,8 +253,7 @@ SHOW_MEMORY_STATUS
 	BPL _sms_done
 	LDA #$01
 	STA ZP_IRQ_API_DATA_LENGTH
-	LDY #$00
-	JSR PROT_ReceiveFragmentNoCallback
+	JSR PROT_ReceiveFragment
 	TSX				; C64 stack headroom at the display point
 	TXA
 	JSR APPEND_STACK_HEADROOM
@@ -330,99 +265,47 @@ SHOW_MEMORY_STATUS
 _sms_done
 	RTS
 
-; Append a fixed-width decimal stack headroom and "B FREE\0" to PLUGIN_HEADER.
-; Input: A = SP from TSX. Free push capacity is SP+1 bytes. Uses no stack.
+; Append the stack headroom in three digits and "B FREE" to PLUGIN_HEADER.
+; Input: A = SP from TSX, below $FF. SP + 1 bytes can still be pushed.
 APPEND_STACK_HEADROOM
-	CMP #$FF
-	BNE _ash_plus_one
-	LDY #$00
-	JMP _ash_find_end_256
-_ash_plus_one
 	CLC
 	ADC #$01
 	STA STACKTMP
-	LDY #$00
-_ash_find_end
+	LDY #$FF
+-	INY
 	LDA PLUGIN_HEADER,Y
-	BEQ _ash_digits
+	BNE -
+	LDA STACKTMP
+	LDX #100
+	JSR APPEND_DIGIT
+	LDX #10
+	JSR APPEND_DIGIT
+	LDX #1
+	JSR APPEND_DIGIT
+	LDX #$FF
+-	INX
+	LDA TXT_B_FREE,X
+	STA PLUGIN_HEADER,Y
 	INY
-	BNE _ash_find_end
+	CMP #$00
+	BNE -
 	RTS
-_ash_find_end_256
-	LDY #$00
-_ash_find_end_256_loop
-	LDA PLUGIN_HEADER,Y
-	BEQ _ash_digits_256
-	INY
-	BNE _ash_find_end_256_loop
-	RTS
-_ash_digits_256
-	LDA #$32			; '2'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$35			; '5'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$36			; '6'
-	STA PLUGIN_HEADER,Y
-	INY
-	JMP _ash_suffix
-_ash_digits
-	LDA STACKTMP
-	LDX #$00
-_ash_hundreds
-	CMP #100
-	BCC _ash_hundreds_done
+
+; Append A / X as a digit at PLUGIN_HEADER,Y. Output: A = remainder
+APPEND_DIGIT
+	STX STACKTMP
+	LDX #$30			; '0'
 	SEC
-	SBC #100
+-	CMP STACKTMP
+	BCC +
+	SBC STACKTMP
 	INX
-	BNE _ash_hundreds
-_ash_hundreds_done
-	STA STACKTMP
+	BNE -
++	PHA
 	TXA
-	ORA #$30
 	STA PLUGIN_HEADER,Y
 	INY
-	LDA STACKTMP
-	LDX #$00
-_ash_tens
-	CMP #10
-	BCC _ash_tens_done
-	SEC
-	SBC #10
-	INX
-	BNE _ash_tens
-_ash_tens_done
-	STA STACKTMP
-	TXA
-	ORA #$30
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA STACKTMP
-	ORA #$30
-	STA PLUGIN_HEADER,Y
-	INY
-_ash_suffix
-	LDA #$42			; 'B'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$20			; ' '
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$46			; 'F'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$52			; 'R'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$45			; 'E'
-	STA PLUGIN_HEADER,Y
-	INY
-					; second 'E'
-	STA PLUGIN_HEADER,Y
-	INY
-	LDA #$00
-	STA PLUGIN_HEADER,Y
+	PLA
 	RTS
 
 STATUS_MEMORY_COLORS
@@ -486,7 +369,6 @@ _eld_done
 	STA NAMEHIGH
 	RTS
 
-
 ENTERDIR
 	; Byte 31 is the type, never part of a name. Use the same row as
 	; the listing, including ".." and names with identical previews.
@@ -505,24 +387,27 @@ ENTERDIR
 	JSR PRINTDIRHEADER
 	JMP NEWCONTENT
 
-; Read page CURPAGEINDEX into DIRLOAD. Display off.
-DOREADDIRECTORY	
-	LDA #<DIRLOAD
-	STA ZP_IRQ_API_DATA_LO
-	LDA #>DIRLOAD
-	STA ZP_IRQ_API_DATA_HI
-	LDA #DIRLOAD_PAGES	; page-based receive buffer size
-	STA ZP_IRQ_API_DATA_LENGTH
-	LDY #$00
-	LDX #21			;Max 21 directory items
+; Read page A into DIRLOAD. Display off. Carry set on error.
+READ_PAGE
+	LDX #<DIRLOAD
+	STX ZP_IRQ_API_DATA_LO
+	LDX #>DIRLOAD
+	STX ZP_IRQ_API_DATA_HI
+	LDX #DIRLOAD_PAGES
+	STX ZP_IRQ_API_DATA_LENGTH
+	LDX #MAXDIRITEMS
+	JMP PROT_ReadDirectory
+
+; Read page CURPAGEINDEX and sum it up. Display off.
+DOREADDIRECTORY
 	LDA CURPAGEINDEX
-	JSR PROT_ReadDirectoryNC
-	BCC _dirNC_ok
+	JSR READ_PAGE
+	BCC _page_ok
 	LDA #$02			; red
 	LDX #<MSG_SD_READ_ERR
 	LDY #>MSG_SD_READ_ERR
 	JSR STATUS_LINE
-_dirNC_ok
+_page_ok
 	; fall through
 
 ; Sum up the page read last: 16 bits, all of DIRLOAD but the last byte of
@@ -568,8 +453,7 @@ KEPT_ROW_OR_SENT
 	LDX KEPT_ROW
 _kr_sent
 	RTS
-	
-	
+
 CHANGEDIRFAIL
 	LDA #$02			; red
 	LDX #<MSG_CD_ERROR
@@ -577,16 +461,7 @@ CHANGEDIRFAIL
 	JSR STATUS_LINE
 	JSR PROT_EnableDisplay
 	JMP INPUT_GET
-NODIRECTORY	
-	;JMP INVOKEPETG
-	JSR GETCURRENTROW				; We have current row in X
-	
-	LDA NAMESLO, X
-	STA NAMELOW
-	LDA NAMESHI, X
-	STA NAMEHIGH
-	LDY #31
-	LDA (NAMELOW), Y
+NODIRECTORY				; A = entry type, from ISDIRECTORY
 	CMP #ENTRY_TYPE_PRG
 	BEQ PROGRAM
 	CMP #ENTRY_TYPE_CRT
@@ -598,18 +473,16 @@ NODIRECTORY
 
 	JMP UNKNOWNFILE
 META_WAV
-	JSR SETEXT_WAV
-	JMP PLUGIN
+	LDX #PLUGIN_EXT_WAV
+	BNE PLUGIN			; always
 META_CVD
-	JSR SETEXT_CVD
-	JMP PLUGIN
+	LDX #PLUGIN_EXT_CVD
 PLUGIN
 	; Every media type runs through /PLUGINS/<EXT>PLUGIN.PRG. The firmware
 	; opens it at launch and answers ERR_PLUGIN_NOT_FOUND when it is not
 	; there; the name is built for every type so SHOW_ERROR can print it.
-	JSR BUILDPLUGINNAME_PRG
+	JSR SET_PLUGIN_NAME
 
-PLUGIN_PRG_PATH
 	; Ask for the complete name of this row. The launch wipes PATHBUFFER
 	; but the RAM under the KERNAL survives for LOADMEDIAPATH.
 	JSR PROT_HideDisplay
@@ -646,11 +519,11 @@ UNKNOWNFILE
 PROGRAM
 	; A Koala picture saved as a PRG goes to KOAPLUGIN.PRG, which the
 	; firmware sends along with it. Name it for a plugin error.
-	JSR SETEXT_KOA
-	JSR BUILDPLUGINNAME_PRG
+	LDX #PLUGIN_EXT_KOA
+	JSR SET_PLUGIN_NAME
 	JSR PREPARE_LAUNCH_DISPLAY
 	LDA CURPAGEINDEX
-	JSR GETCURRENTROW
+	LDX CURRENTROW
 	LDY #$01		; flags: autorun
 	JSR PROT_InvokeWithIndex
 	BCS LAUNCH_FAILED
@@ -861,7 +734,7 @@ _nc_setcursor
 	CLI
 	JMP INPUT_GET
 
-DIRREAD
+DRAW_FIRST_PAGE
 	; The first page of a new menu: the firmware chose it, where the last
 	; menu was left. Drawn with the display still off: the header reads the
 	; path, which must not come in with badlines (PROT_GetCurrentPath).
@@ -872,37 +745,33 @@ DIRREAD
 	JSR SUM_LIST
 	JSR KEPT_ROW_OR_SENT	; 3. the cursor
 	JSR SETCURRENTROWHEAD
-	JSR SETARROW
-	CLC
-	RTS
+	JMP SETARROW
 
-
-	
 WAITFRAMES
 FD
 	LDY #$90
--	
+-
 	CPY $D012
 	BNE -
 	LDY #50
--	
+-
 	DEY
-	BNE - 
-	
+	BNE -
+
 	DEX
 	BNE FD
 	RTS
-	
+
 ISDIRECTORY
 	LDA NAMESLO, X
 	STA NAMELOW
 	LDA NAMESHI, X
 	STA NAMEHIGH
-	LDY #31			; byte 31 = metadata type, ENTRY_TYPE_DIR is $04
+	LDY #31			; byte 31 = metadata type, ENTRY_TYPE_*
 	LDA (NAMELOW), Y
-	CMP #$04
+	CMP #ENTRY_TYPE_DIR
 	RTS
-			
+
 SETARROW 	; Input : X (current row), Changed : A, Y, NAMELOW, NAMEHIGH
 	STX KEPT_ROW		; for the next menu
 	TXA
@@ -1013,7 +882,7 @@ _CLRARR_COL
 	PLA
 	STA COLHIGH
 	RTS
-	
+
 SETCURRENTROW	; Input : X (current row), Changed : None
 	PHA
 	STX CURRENTROW
@@ -1025,12 +894,12 @@ SETCURRENTROW	; Input : X (current row), Changed : None
 	STA COLLOW
 	INX
 	LDA COLS+2,X
-	STA COLHIGH	
+	STA COLHIGH
 	PLA
 	TAX
 	PLA
 	RTS
-	
+
 SETCURRENTROWHEAD ; Input : X (current row), Changed : None
 	PHA
 	STX CURRENTROW
@@ -1044,222 +913,102 @@ SETCURRENTROWHEAD ; Input : X (current row), Changed : None
 	STA COLLOW
 	INX
 	LDA COLS+2,X
-	STA COLHIGH	
+	STA COLHIGH
 	PLA
 	TAX
 	PLA
 	RTS
-		
-GETCURRENTROW	; Input : None, Output : X (current row)
-	LDX CURRENTROW
-	RTS	
-	
+
 ; ------------------------------------------------------------
-; PRINTASCIIFILENAME - ASCII to screen code filename printer
+; PRINTASCIIFILENAME - one entry of the directory listing
 ; ------------------------------------------------------------
-; Display layout (col 3 = Y=0 base):
-;   Directories : name 0-25 (26 chars max), 2 spaces at 26-27,
-;                 "DIR" screen codes at 28-30, spaces 31-35
-;   Files       : stem 0-25 (26 chars max, extension stripped),
-;                 2-space gap at 26-27,
-;                 extension at 28-30 (up to 3 chars),
-;                 1 space at 31, tail spaces 32-35
-;
-; Entry format (32 bytes per GAMELIST slot):
-;   bytes 0-30 : null-terminated ASCII filename
-;   byte  31   : Arduino-provided ENTRY_TYPE_* metadata
-;
-; Input:  NAMELOW/HIGH = pointer to 32-byte entry
-;         COLLOW/HIGH  = pointer to screen memory (col 4 of row)
-; Output: None
-; Changes: A, Y
-; ZP temps: ZP_MENU_EXT_DOTPOS (last dot pos, 0=none),
-;           ZP_MENU_EXT_CH0/CH1/CH2 (ext ASCII, default $20) — see CartZpMap.inc
+; Columns, from COLLOW/HIGH: the name at 0-25, without the extension of a
+; file, 2 spaces, the type in three letters at 28-30, spaces to 35.
+; The entry (32 bytes, NAMELOW/HIGH) is a 0-terminated ASCII name and, in
+; byte 31, its ENTRY_TYPE_*.
+; Changes: A, Y, ZP_MENU_STEM_END
 ; ------------------------------------------------------------
 PRINTASCIIFILENAME
-	; --- Check directory/file type flag (byte 31 of entry) ---
+	TXA
+	PHA
 	LDY #31
-	LDA (NAMELOW), Y
-	AND #$04
-	BEQ _paf_file
+	LDA (NAMELOW),Y
+	LDX #TYPE_COUNT-1
+_paf_type
+	CMP TYPE_CODES,X
+	BEQ _paf_label
+	DEX
+	BNE _paf_type			; X = 0: "???"
+_paf_label
+	PHA				; the type
+	LDY #28
+	LDA TYPE_LETTER1,X
+	STA (COLLOW),Y
+	INY
+	LDA TYPE_LETTER2,X
+	STA (COLLOW),Y
+	INY
+	LDA TYPE_LETTER3,X
+	STA (COLLOW),Y
+	INY
+	LDA #$20
+_paf_tail
+	STA (COLLOW),Y
+	INY
+	CPY #36
+	BNE _paf_tail
 
-	; === DIRECTORY: print up to 26 chars, gap, "DIR" label, fill ===
-_paf_dir
+	; The name ends at its last dot, a folder's name at none. A dot in
+	; front begins the name.
+	LDY #26
+	STY ZP_MENU_STEM_END
+	PLA
+	CMP #ENTRY_TYPE_DIR
+	BEQ _paf_print
+	LDY #1
+_paf_dot
+	LDA (NAMELOW),Y
+	BEQ _paf_print
+	CMP #$2E			; '.'
+	BNE +
+	STY ZP_MENU_STEM_END
++	INY
+	CPY #31
+	BNE _paf_dot
+_paf_print
 	LDY #0
-_paf_dloop
+_paf_stem
 	CPY #26
-	BCS _paf_dfill		; >= 26 chars printed, fill spaces
-	LDA (NAMELOW), Y
-	BEQ _paf_dfill		; null terminator, fill spaces
-	JSR _paf_conv		; ASCII -> screen code
-	STA (COLLOW), Y
+	BCS _paf_pad
+	CPY ZP_MENU_STEM_END
+	BCS _paf_pad
+	LDA (NAMELOW),Y
+	BEQ _paf_pad
+	JSR ASCII_TO_SCREEN
+	STA (COLLOW),Y
 	INY
-	JMP _paf_dloop
-_paf_dfill
-	LDA #$20		; pad name area to Y=26
-_paf_dspace
-	CPY #26
-	BCS _paf_dgap
-	STA (COLLOW), Y
-	INY
-	BNE _paf_dspace
-_paf_dgap
-	; 2-space gap at Y=26-27
+	BNE _paf_stem			; always
+_paf_pad
 	LDA #$20
-	STA (COLLOW), Y
+-	STA (COLLOW),Y
 	INY
-	STA (COLLOW), Y
-	INY			; Y=28
-	; "DIR" screen codes at Y=28-30 ($44,$49,$52 = D,I,R uppercase passthrough)
-	LDA #$44		; D
-	STA (COLLOW), Y
-	INY
-	LDA #$49		; I
-	STA (COLLOW), Y
-	INY
-	LDA #$52		; R
-	STA (COLLOW), Y
-	INY			; Y=31
-	; Fill Y=31-35 with spaces (space + MORE area)
-	LDA #$20
-_paf_dtail
-	CPY #$24		; 36 total
-	BCS _paf_ret
-	STA (COLLOW), Y
-	INY
-	BNE _paf_dtail
-_paf_ret
+	CPY #28
+	BCC -
+	PLA
+	TAX
 	RTS
 
-	; === FILE: metadata type -> label; unknown files show "???" ===
-_paf_file
-	LDY #31
-	LDA (NAMELOW), Y
-	CMP #ENTRY_TYPE_PRG
-	BEQ _paf_ext_prg
-	CMP #ENTRY_TYPE_CRT
-	BEQ _paf_ext_crt
-	CMP #ENTRY_TYPE_WAV
-	BEQ _paf_ext_wav
-	CMP #ENTRY_TYPE_CVD
-	BEQ _paf_ext_cvd
-	JMP _paf_ext_unknown
+; "???" for ENTRY_TYPE_FILE and any other type; the letters are the same in
+; ASCII and in the screen codes of the mixed-case charset.
+TYPE_CODES	.byte ENTRY_TYPE_FILE, ENTRY_TYPE_DIR, ENTRY_TYPE_PRG, ENTRY_TYPE_CRT, ENTRY_TYPE_WAV, ENTRY_TYPE_CVD
+TYPE_COUNT = * - TYPE_CODES
+	.enc "none"
+TYPE_LETTER1	.text "?DPCWC"
+TYPE_LETTER2	.text "?IRRAV"
+TYPE_LETTER3	.text "?RGTVD"
 
-	; -- Print visible stem (source = dest = Y, stop at last dot, 26, or null) --
-_paf_stem
-	LDY #0
-_paf_sloop
-	CPY #26
-	BCS _paf_stem_done	; 26 chars written, stop
-	LDA ZP_MENU_EXT_DOTPOS
-	BEQ _paf_no_dot_stop
-	TYA
-	CMP ZP_MENU_EXT_DOTPOS			; reached visible extension dot?
-	BCS _paf_stem_done
-_paf_no_dot_stop
-	LDA (NAMELOW), Y
-	BEQ _paf_stem_done
-	JMP _paf_stem_write
-_paf_stem_write
-	JSR _paf_conv		; ASCII -> screen code
-	STA (COLLOW), Y
-	INY
-	JMP _paf_sloop
-_paf_stem_done
-	; -- Pad stem area to position 26 with spaces --
-	LDA #$20
-_paf_pad21
-	CPY #26
-	BCS _paf_gap
-	STA (COLLOW), Y
-	INY
-	BNE _paf_pad21
-_paf_gap
-	; 2-space gap at positions 26 and 27
-	LDA #$20
-	STA (COLLOW), Y		; position 26
-	INY
-	STA (COLLOW), Y		; position 27
-	INY			; Y = 28
-	; Extension characters at positions 28, 29, 30
-	LDA ZP_MENU_EXT_CH0
-	JSR _paf_conv
-	STA (COLLOW), Y
-	INY
-	LDA ZP_MENU_EXT_CH1
-	JSR _paf_conv
-	STA (COLLOW), Y
-	INY
-	LDA ZP_MENU_EXT_CH2
-	JSR _paf_conv
-	STA (COLLOW), Y
-	INY			; Y = 31
-	; Space at position 31 (separator before MORE area)
-	LDA #$20
-	STA (COLLOW), Y
-	INY			; Y = 32
-	; Fill positions 32-35 with spaces (MORE overlay area)
-_paf_tail
-	CPY #$24		; 36 total
-	BCS _paf_ret
-	STA (COLLOW), Y
-	INY
-	BNE _paf_tail
-	BEQ _paf_ret		; Y wrapped (impossible here, but safe)
-
-_paf_ext_prg
-	LDA #$50		; P
-	STA ZP_MENU_EXT_CH0
-	LDA #$52		; R
-	STA ZP_MENU_EXT_CH1
-	LDA #$47		; G
-	JMP _paf_ext_done
-_paf_ext_crt
-	LDA #$43		; C
-	STA ZP_MENU_EXT_CH0
-	LDA #$52		; R
-	STA ZP_MENU_EXT_CH1
-	LDA #$54		; T
-	JMP _paf_ext_done
-_paf_ext_wav
-	LDA #$57		; W
-	STA ZP_MENU_EXT_CH0
-	LDA #$41		; A
-	STA ZP_MENU_EXT_CH1
-	LDA #$56		; V
-	JMP _paf_ext_done
-_paf_ext_cvd
-	LDA #$43		; C
-	STA ZP_MENU_EXT_CH0
-	LDA #$56		; V
-	STA ZP_MENU_EXT_CH1
-	LDA #$44		; D
-	JMP _paf_ext_done
-_paf_ext_unknown
-	LDA #$3F		; ?
-	STA ZP_MENU_EXT_CH0
-	STA ZP_MENU_EXT_CH1
-_paf_ext_done
-	STA ZP_MENU_EXT_CH2
-	LDA #0
-	STA ZP_MENU_EXT_DOTPOS
-	LDY #0
-_paf_dot_scan
-	LDA (NAMELOW), Y
-	BEQ _paf_dot_done
-	CMP #$2E		; '.'
-	BNE _paf_dot_next
-	STY ZP_MENU_EXT_DOTPOS
-_paf_dot_next
-	INY
-	CPY #31			; scan visible name bytes only
-	BNE _paf_dot_scan
-_paf_dot_done
-	JMP _paf_stem
-
-	; --- ASCII to C64 screen code conversion ---
-	; Input/Output: A    Changes: A only
-_paf_conv
+; ASCII to screen code. Changes: A
+ASCII_TO_SCREEN
 	CMP #$40		; '@'?
 	BEQ _paf_at
 	CMP #$41		; < 'A' ($20-$3F: space, digits, punct)?
@@ -1284,121 +1033,14 @@ _paf_cret
 
 CLEARLINE	; Input : None, Changed: Y, A
 	LDY #$00
-	LDA #$20	
-ICLEARLINE		
+	LDA #$20
+ICLEARLINE
 	STA (COLLOW), Y
 	INY
 	CPY #$24		; 36 chars (col 3 to col 38)
 	BNE ICLEARLINE
 	RTS
-	
-	
-FREQ    = 19704
 
-
-PREINIT		; Input : None, Changed : A
-	JSR DISABLEINTERRUPTS
-	JSR KILLCIA
-	JSR STARTMUSIC
-
-	RTS
-
-
-POSTINIT		; Input : None, Changed : A
-	CLD
-	LDA #$93
-	JSR CHROUT
-	LDA #$00 
-	STA $D020
-	LDA #$0B
-	STA $D021
-	JSR INITPC					
-	RTS
-
-INITPC
-	LDX #$00
-	LDA #$0F
-CBL
-	STA $D800,X
-	STA $D900,X
-	STA $DA00,X
-	STA $DB00,X	
-	INX
-	BNE CBL
-		
-	RTS
-	
-
-STARTMUSIC
-	;JSR COPYMUSIC
-	;LDA #$00
-	;JSR SIDINIT	
-	RTS	
-
-
-KILLCIA
-	LDY #$7f    ; $7f = %01111111 
-    STY $dc0d   ; Turn off CIAs Timer interrupts 
-    STY $dd0d   ; Turn off CIAs Timer interrupts 
-    LDA $dc0d   ; cancel all CIA-IRQs in queue/unprocessed 
-    LDA $dd0d   ; cancel all CIA-IRQs in queue/unprocessed 
-	RTS	
-
-DISABLEINTERRUPTS
-	LDY #$7f    ; $7f = %01111111 
-    STY $dc0d   ; Turn off CIAs Timer interrupts 
-    STY $dd0d   ; Turn off CIAs Timer interrupts 
-    LDA $dc0d   ; cancel all CIA-IRQs in queue/unprocessed 
-    LDA $dd0d   ; cancel all CIA-IRQs in queue/unprocessed 
-	
-; 	Change interrupt routines
-	ASL $D019
-	LDA #$00
-	STA $D01A
-	RTS
-
-DISABLEDISPLAY
-	LDA #$0B				;%00001011 ; Disable VIC display until the end of transfer
-	STA $D011	
-	RTS
-ENABLEDISPLAY
-	LDA #$1B				;%00001011 ; Disable VIC display until the end of transfer
-	STA $D011	
-	RTS	
-	
-SIDREG = $d400
-
-		
-	
-COPYMUSIC
-	LDX #$10		; Copy 16 blocks
-	;Set source
-	LDA #<SID
-	STA $FB
-	LDA #>SID
-	STA $FC
-	
-	;Set target
-	LDA #<SIDLOAD
-	STA $FD
-	LDA #>SIDLOAD
-	STA $FE
-	
-	LDY #$00
-COPYBLOCK	
-	LDA ($FB), Y
-	STA ($FD), Y
-	INY
-	BNE COPYBLOCK
-	INC $FC
-	INC $FE
-	DEX
-	BNE COPYBLOCK	
-	RTS
-	
-
-	
-	
 PRINTPAGE	; Input : None, Changed : A, X, Y
 	LDA CURPAGENAMELOW
 	STA NAMELOW
@@ -1434,14 +1076,13 @@ FINISH
 	BEQ ACTUALFINISH
 	JSR SETCURRENTROW
 	JSR CLEARLINE
-	INX 
+	INX
 	CLV
 	BVC FINISH
-	
+
 ACTUALFINISH
 	JSR DRAWDECORATIONS
-	JSR DRAW_SCROLL_INDICATORS
-	RTS
+	JMP DRAW_SCROLL_INDICATORS
 
 ; ------------------------------------------------------------
 ; DRAWDECORATIONS - Draw col 2-3 decorations for all menu rows
@@ -1589,46 +1230,13 @@ _dsi_done
 ; ------------------------------------------------------------
 LOAD_CUSTOM_CHARSET
 	LDX #0
-_lcc_p0
-	LDA CUSTOM_CHARSET+$000,X
-	STA $3800,X
+-
+	.for page = 0, page < $800, page += $100
+	LDA CUSTOM_CHARSET + page,X
+	STA $3800 + page,X
+	.next
 	INX
-	BNE _lcc_p0
-_lcc_p1
-	LDA CUSTOM_CHARSET+$100,X
-	STA $3900,X
-	INX
-	BNE _lcc_p1
-_lcc_p2
-	LDA CUSTOM_CHARSET+$200,X
-	STA $3A00,X
-	INX
-	BNE _lcc_p2
-_lcc_p3
-	LDA CUSTOM_CHARSET+$300,X
-	STA $3B00,X
-	INX
-	BNE _lcc_p3
-_lcc_p4
-	LDA CUSTOM_CHARSET+$400,X
-	STA $3C00,X
-	INX
-	BNE _lcc_p4
-_lcc_p5
-	LDA CUSTOM_CHARSET+$500,X
-	STA $3D00,X
-	INX
-	BNE _lcc_p5
-_lcc_p6
-	LDA CUSTOM_CHARSET+$600,X
-	STA $3E00,X
-	INX
-	BNE _lcc_p6
-_lcc_p7
-	LDA CUSTOM_CHARSET+$700,X
-	STA $3F00,X
-	INX
-	BNE _lcc_p7
+	BNE -
 	RTS
 
 ; ------------------------------------------------------------
@@ -1676,29 +1284,7 @@ _pdh_subdir
 _pdh_copy
 	LDA (NAMELOW), Y
 	BEQ _pdh_done_copy
-	; ASCII -> screen code, same mapping as PRINTASCIIFILENAME.
-	CMP #$40		; '@'?
-	BEQ _pdh_at
-	CMP #$41		; >= 'A'?
-	BCC _pdh_noconv		; No -> $20-$3F: space, punctuation, digits, as-is
-	CMP #$5B		; <= 'Z'?
-	BCC _pdh_noconv		; yes -> uppercase screen codes are ASCII-compatible
-	CMP #$60		; < '`'? ($5B-$5F: [, \, ], ^, _)
-	BCC _pdh_symbol		; yes -> subtract $40
-	CMP #$7B		; >= '{' ?
-	BCS _pdh_noconv		; yes (backtick $60 or above 'z') -> as-is
-	SEC
-	SBC #$60		; lowercase $61-$7A -> screen code $01-$1A
-	JMP _pdh_reverse
-_pdh_symbol
-	SEC
-	SBC #$40		; $5B-$5F -> $1B-$1F
-	JMP _pdh_reverse
-_pdh_at
-	LDA #$00		; @
-_pdh_noconv
-	; Reverse-video directory name inside the header bar.
-_pdh_reverse
+	JSR ASCII_TO_SCREEN
 	ORA #$80		; reverse video
 	STA $042C, Y		; col 4+Y
 	INY
@@ -1733,125 +1319,61 @@ _pdh_col
 	BNE _pdh_col
 	RTS
 
-
-; ------------------------------------------------------------
-
-; PUSHDIRNAME and POPDIRNAME removed: Arduino is now the single source
-; of truth for the current path. C64 queries via PROT_GetCurrentPath.
-	
 DISPLAYPETGRAPHICS
-	LDA CHARDATA
-	STA $D020
-	LDA CHARDATA+1
-	STA $D021
+	LDX #<CHARDATA
+	LDY #>CHARDATA
+	JMP DRAW_PICTURE
 
-	LDA #<CHARDATA+2
-	STA $FB
-	LDA #>CHARDATA+2
-	STA $FC
-
-	LDA #00
-	STA $FD
-	LDA #04
-	STA $FE
-	
-	LDX #$04
-	LDY #$00
--	
-	LDA ($FB), Y
-	STA ($FD),Y
-	INY
-	BNE -
-	INC $FC	
-	INC $FE
-	DEX	
-	BNE -
-	
-	
-	LDA #<(CHARDATA+1002)
-	STA $FB
-	LDA #>(CHARDATA+1002)
-	STA $FC
-
-	LDA #00
-	STA $FD
-	LDA #$D8
-	STA $FE
-	
-	LDX #$04
-	LDY #$00
--	
-	LDA ($FB), Y
-	STA ($FD),Y
-	INY
-	BNE -
-	INC $FC	
-	INC $FE
-	DEX	
-	BNE -	
-	RTS
-	
 DISPLAYSCREENGRAPHICS
 	; Point VIC charset to $3800 (bank 0 slot 7) — custom charset loaded there by LOAD_CUSTOM_CHARSET
 	LDA $D018
 	AND #$F0		; preserve screen memory bits (upper nybble), clear charset bits
 	ORA #$0E		; slot 7 → $3800-$3FFF in VIC bank 0
 	STA $D018
+	LDX #<PRGSCREENDATA
+	LDY #>PRGSCREENDATA
 
-	LDA PRGSCREENDATA
+; X/Y = border colour, background colour, 1000 screen codes, 1000 colours.
+; Copies four whole pages each: the 24 bytes past a screen are not shown.
+DRAW_PICTURE
+	STX $FB
+	STY $FC
+	LDY #0
+	LDA ($FB),Y
 	STA $D020
-	LDA PRGSCREENDATA+1
+	INY
+	LDA ($FB),Y
 	STA $D021
-
-	LDA #<PRGSCREENDATA+2
-	STA $FB
-	LDA #>PRGSCREENDATA+2
-	STA $FC
-
-	LDA #00
-	STA $FD
-	LDA #04
+	LDA #2
+	JSR _dp_advance
+	LDA #$04		; $0400
+	JSR _dp_copy
+	DEC $FC			; the copy went on 1024 bytes, the colours
+	LDA #256-24		; begin after 1000
+	JSR _dp_advance
+	LDA #$D8		; $D800
+_dp_copy
 	STA $FE
-	
-	LDX #$04
-	LDY #$00
--	
-	LDA ($FB), Y
+	LDY #0
+	STY $FD
+	LDX #4
+-	LDA ($FB),Y
 	STA ($FD),Y
 	INY
 	BNE -
-	INC $FC	
+	INC $FC
 	INC $FE
-	DEX	
+	DEX
 	BNE -
-	
-	
-	LDA #<(PRGSCREENDATA+1002)
+	RTS
+_dp_advance
+	CLC
+	ADC $FB
 	STA $FB
-	LDA #>(PRGSCREENDATA+1002)
-	STA $FC
+	BCC +
+	INC $FC
++	RTS
 
-	LDA #00
-	STA $FD
-	LDA #$D8
-	STA $FE
-	
-	LDX #$04
-	LDY #$00
--	
-	LDA ($FB), Y
-	STA ($FD),Y
-	INY
-	BNE -
-	INC $FC	
-	INC $FE
-	DEX	
-	BNE -	
-	RTS	
-
-	
-	
-COMMANDARG  .BYTE 0, 0, 0, 0
 CURRENTROW	.BYTE 0
 LIST_SUM	.WORD 0		; of the page in DIRLOAD (SUM_LIST)
 LAUNCH_ROW	.BYTE 0		; LAUNCH_FAILED: cursor row of the refused entry
@@ -1859,27 +1381,19 @@ LAUNCH_ERROR	.BYTE 0		; LAUNCH_FAILED / SHOW_ERROR: error code
 CURSOR_GOTO_LAST .BYTE 0	; 1 = place cursor at last item after page load (UP across page boundary)
 CURPAGENAMELOW	.BYTE <GAMELIST
 CURPAGENAMEHIGH .BYTE >GAMELIST
-BITPOS		.BYTE 0
 STACKTMP	.BYTE 0
-ISMUSICPLAYING	.BYTE 0
 
-
-COLS	
+COLS
 	.WORD $042B, $0453, $047B, $04A3, $04CB, $04F3, $051B, $0543, $056B, $0593
 	.WORD $05BB, $05E3, $060B, $0633, $065B, $0683, $06AB, $06D3, $06FB, $0723
 	.WORD $074B, $0773, $079B, $07C3, $0803
 
-;	.WORD $0404, $042C, $0454, $047C, $04A4, $04CC, $04F4, $051C, $0544, $056C 
-;	.WORD $0594, $05BC, $05E4, $060C, $0634, $065C, $0684, $06AC, $06D4, $06FC
-;	.WORD $0724, $074C, $0774, $079C, $07C4
-	
 MAXFILENAMELENGTH = 32
 MAXDIRITEMS = 21
 -       = GAMELIST + range(0, MAXDIRITEMS * MAXFILENAMELENGTH, MAXFILENAMELENGTH)
 NAMESLO   .byte <(-)
 NAMESHI   .byte >(-)
 
-SID
 .include "../../Loader/CartLibStream.s"
 .include "Filename.s"
 
@@ -1896,12 +1410,10 @@ CURPAGEITEMS	.BYTE 0
 PAGECOUNT		.BYTE 0
 GAMELIST
 DIRLOAD = GAMELIST - 2
-; PROT_ReceiveFragment writes DIRLOAD_PAGES whole pages starting at DIRLOAD:
+; READ_PAGE receives DIRLOAD_PAGES whole pages starting at DIRLOAD:
 ; the 2-byte CURPAGEITEMS/PAGECOUNT header, 21 entries of 32 bytes, zeros and
 ; DIR_SENT_PAGE/DIR_SENT_ROW in the last two bytes.
-; PROT_ReadDirectory fills this from SD card via the Arduino.
 	.FILL (DIRLOAD_TOTAL_BYTES - 2), 0
-
 
 CHARDATA
 	.BYTE $0C, $00
@@ -1931,8 +1443,6 @@ CHARDATA
 	.BYTE	$A0, $A0, $C2, $A0, $A0, $C2, $A0, $A0, $C2, $A0, $A0, $A0, $A0, $A0, $A0, $CA, $C0, $C0, $C0, $C0, $C0, $C0, $C0, $C0, $C0, $C0, $A0, $02, $19, $20, $C0, $20, $09, $2E, $12, $2E, $0F, $0E, $20, $C0
 	.BYTE	$C3, $C3, $D1, $C3, $C3, $CB, $A0, $A0, $C2, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $20, $20, $20, $A0, $A0, $20, $20, $20, $20, $20, $20, $20, $A0
 	.BYTE	$87, $86, $98, $D7, $86, $85, $92, $8F, $C2, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $A0, $C2, $A0, $A0, $A0, $A0, $A0, $A0, $A0
-
-COLORDATA
 
 	.BYTE	$0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0C, $0F, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0C, $0C, $0C, $0C
 	.BYTE	$0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0F, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0C, $0C, $0C, $0C, $0C, $0B, $0C, $0C, $0F, $0C, $0C, $0C
@@ -1976,6 +1486,8 @@ STATUSMSG .macro
 	.byte 0
 	.endm
 
+TXT_B_FREE
+	.null "B FREE"
 MSG_SD_READ_ERR
 	#STATUSMSG "SD READ ERROR"
 MSG_CD_ERROR
@@ -1987,15 +1499,15 @@ MSG_UNSUPPORTED_FILE
 ; text: the code follows in hex. Plugin errors get the plugin file name
 ; (at most "XXXPLUGIN.PRG", 13 characters) appended.
 ERROR_TEXT_CODES
-	.byte 0, ERR_NOT_INITIALIZED, ERR_FILE_NOT_FOUND, ERR_FILE_CANNOT_BE_OPENED
+	.byte 0, ERR_FILE_NOT_FOUND, ERR_FILE_CANNOT_BE_OPENED
 	.byte ERR_CANT_SEEK, ERR_INVALID_ARGUMENT, ERR_DIR_NOT_FOUND, ERR_INVALID_CONTENT
 	.byte ERR_PLUGIN_NOT_FOUND, ERR_PLUGIN_DAMAGED, ERR_UNSUPPORTED_CRT, ERR_PATH_TOO_LONG
 ERROR_TEXT_LO
-	.byte <MSG_ERR_OTHER, <MSG_ERR_NOT_READY, <MSG_ERR_NOT_FOUND, <MSG_ERR_NO_OPEN
+	.byte <MSG_ERR_OTHER, <MSG_ERR_NOT_FOUND, <MSG_ERR_NO_OPEN
 	.byte <MSG_SD_READ_ERR, <MSG_ERR_STALE, <MSG_ERR_NO_FOLDER, <MSG_ERR_CONTENT
 	.byte <MSG_ERR_NO_PLUGIN, <MSG_ERR_BAD_PLUGIN, <MSG_ERR_CRT, <MSG_ERR_PATH
 ERROR_TEXT_HI
-	.byte >MSG_ERR_OTHER, >MSG_ERR_NOT_READY, >MSG_ERR_NOT_FOUND, >MSG_ERR_NO_OPEN
+	.byte >MSG_ERR_OTHER, >MSG_ERR_NOT_FOUND, >MSG_ERR_NO_OPEN
 	.byte >MSG_SD_READ_ERR, >MSG_ERR_STALE, >MSG_ERR_NO_FOLDER, >MSG_ERR_CONTENT
 	.byte >MSG_ERR_NO_PLUGIN, >MSG_ERR_BAD_PLUGIN, >MSG_ERR_CRT, >MSG_ERR_PATH
 ERROR_TEXT_COUNT = ERROR_TEXT_LO - ERROR_TEXT_CODES
@@ -2005,8 +1517,6 @@ ERROR_TEXT_COUNT = ERROR_TEXT_LO - ERROR_TEXT_CODES
 MSG_ERR_OTHER
 	#STATUSMSG "LAUNCH FAILED, ERROR $"
 	.cerror len("LAUNCH FAILED, ERROR $") + 2 > 34, "fallback text too long for the code"
-MSG_ERR_NOT_READY
-	#STATUSMSG "SD CARD NOT READY"
 MSG_ERR_NOT_FOUND
 	#STATUSMSG "FILE NOT FOUND"
 MSG_ERR_NO_OPEN
@@ -2054,4 +1564,3 @@ MENU_END
 	.cerror * > $3800, "menu overlaps the charset copy at $3800"
 	.cerror * + 255 > KEPT_ROW, "the menu's transfer, whole pages, overwrites KEPT_ROW"
 
-	

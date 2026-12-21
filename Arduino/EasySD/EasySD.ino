@@ -150,7 +150,6 @@ static bool ensureCardReady() {
 
 void printSDStatus(bool sdInitSuccess) {
   if (!sdInitSuccess) {
-    LOG_LOAD_SD_FAIL();
     LOGEV(SD, "SD FAIL err=%x data=%x", sd.sdErrorCode(), sd.sdErrorData());
   }
 }

@@ -45,7 +45,6 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 SD:/
 ├── EASYSD.PRG          ← C64 menu, loaded on SEL press
 ├── PLUGINS/
-│   ├── PRGPLUGIN.PRG   ← PRG loader with KERNAL compatibility (KernalBridge)
 │   ├── KOAPLUGIN.PRG   ← Koala viewer for Koala pictures saved as .PRG
 │   ├── WAVPLUGIN.PRG   ← WAV audio player
 │   └── CVDPLUGIN.PRG   ← CVD video player

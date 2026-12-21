@@ -110,9 +110,9 @@ const BASIC_PROGRAM = basic(0x801, [
 // which must be 0 here as after LOAD.
 const HYBRID = Buffer.concat([noise(0x100, 4), Buffer.from([0]), basic(0x801, [[10, 0x9e, '2061']]),
   Buffer.from([0xa9, 0x5a, 0x8d, 0, 0xc1, 0x4c, 0x12, 0x08])]);
-// Machine code at $1000-$ff7f: the last page is padded to $ffff, through the
-// ROML, BASIC, I/O and KERNAL areas. Writes $a5 to $c100 and spins at $1005.
-const BIG = noise(0xef80, 3);
+// Machine code at $1000-$ffff, through the ROML, BASIC, I/O and KERNAL areas
+// and over the CPU vectors. Writes $a5 to $c100 and spins at $1005.
+const BIG = noise(0xf000, 3);
 BIG.set([0xa9, 0xa5, 0x8d, 0, 0xc1, 0x4c, 5, 0x10]);
 
 // Deterministic noise: a byte slipped or repeated anywhere in a stream shows.
@@ -1078,8 +1078,7 @@ function simulate(scenario, power, expectLoader = false) {
         expected[0xc100 - 0x1000] = 0xa5;
         const mismatch = expected.findIndex((byte, i) => byte !== ram[0x1000 + i]);
         assert.equal(mismatch, -1, 'BIG.PRG RAM mismatch at $' + (0x1000 + mismatch).toString(16));
-        assert.ok(ram.subarray(0x10000 - 128).every(byte => byte === 0), 'Last page not zero-padded');
-        return '$1000-$ff7f byte-exact under every ROM, NMI handler at most ' + handler +
+        return '$1000-$ffff byte-exact under every ROM, NMI handler at most ' + handler +
           ' cycles, at least ' + idle + ' cycles idle before the next NMI';
       });
       launch('ULTIMAX.CRT', () => at(0xf00a), () => {

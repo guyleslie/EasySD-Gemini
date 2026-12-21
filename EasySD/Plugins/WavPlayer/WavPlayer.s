@@ -40,7 +40,6 @@ PLAYTYPE_DIGIMAX   = 4
 WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
 ; ---- Macro includes (must come before first use) ----
-.include "../../Loader/DebugMacros.s"
 .include "../../Loader/APIMacros.s"
 
 ; ============================================================
@@ -49,7 +48,6 @@ WAV_HEADER_SIZE   = 44          ; standard PCM WAV header size in bytes
 
         *=$C000
 
-PETGLPLUGINREAD                 ; standard plugin entry label
         JMP MAIN
 
 ; ============================================================
@@ -62,7 +60,6 @@ MAIN:
 
         #LOADMEDIAPATH MEDIAPATH_BUF    ; recover path from $FF00 shadow
 
-        DELAYFRAMES 5
         JSR PROT_DisableDisplay
 
         LDX #<MEDIAPATH_BUF
@@ -84,7 +81,6 @@ OPENED:
 
 OPENINGCONT:
         JSR PROT_EnableDisplay
-        DELAYFRAMES 5
 
         ; Display mode selection menu, returns PLAYTYPE in A
         JSR ShowModeSelector
@@ -99,7 +95,6 @@ OPENINGCONT:
 ; ---- Error path: file could not be opened ----
 ERROR_OPENING_FILE:
         JSR PROT_EnableDisplay
-        PRINTSTATUSANDWAIT OPENINGFILEFAILED, 200
         JSR RESTORESTATE        ; restore VIC/$01 before handing control back
         JSR PROT_ExitToMenu
         RTS                     ; never reached
@@ -880,7 +875,7 @@ PSA_DONE:
         RTS
 
 ; ============================================================
-; WAITFRAMES — wait X raster frames (used by DELAYFRAMES macro in DEBUG builds)
+; WAITFRAMES — wait X raster frames
 ; ============================================================
 WAITFRAMES:
 WFLOOP:
@@ -899,9 +894,6 @@ WFDELAY:
 ; ============================================================
 ; Data
 ; ============================================================
-OPENINGFILEFAILED:  .text "OPENING WAV FILE FAILED"
-                    .byte 0
-
 MEDIAPATH_BUF:  .fill 256, 0
 EXITKEY_WORK:   .fill 3, 0
 

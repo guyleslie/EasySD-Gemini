@@ -24,12 +24,12 @@ Most plugins only need `CartLibStream.s`. Do NOT include multiple levels — it 
 ### 2. Macro Tiers — Critical Distinction
 
 **Tier 1 — `SystemMacros.s`** (auto-included via CartLib.s line 16):
-- `#SETBANK`, `#WAITFOR`, `#WAITVALUE`, `#SAVEREGS`/`#RESTOREREGS`, `#READCART`, `#READCART_MODULATED`, `#EXITKEY_INIT`/`#EXITKEY_POLL` (RUN/STOP, SPACE, RETURN from the CIA1 matrix)
+- `#SETBANK`, `#WAIT_TRANSFER_DONE`, `#EXITKEY_INIT`/`#EXITKEY_POLL` (RUN/STOP, SPACE, RETURN from the CIA1 matrix)
 - Forward-referenceable: plugins can use them before CartLibStream.s is included (multi-pass assembly)
 - 64tass macros ARE forward-referenceable in practice (verified)
 
 **Tier 2 — `APIMacros.s`** (must be explicitly `#include`d at top of any file that uses them):
-- `#OPENFILE`, `#GETFILEINFO`, `#EXTRACTFILESIZE`, `#CLOSEFILE`, `#SETADDR`
+- `#GETFILEINFO`, `#SETADDR`, `#LOADMEDIAPATH`
 - Kept separate from SystemMacros.s to avoid duplicate macro errors (64tass fatal on duplicates)
 - `SETADDR` is in APIMacros.s ONLY — not in SystemMacros.s
 
@@ -46,9 +46,7 @@ All ZP labels use `ZP_` prefix. Never invent ZP addresses — always use the lab
 | Addresses | Reserved for | Notes |
 |-----------|-------------|-------|
 | `$64-$77` | Low-level communication | ZP_IRQ_DATA_LOW/HIGH, ZP_IRQ_STATUS |
-| `$80-$87` | LoadFileBySize — **strictly reserved** | ZP_LF_SIZE0..3, ZP_LF_PAYLOAD_LO/HI — NEVER reuse |
-| `$8B-$8E` | Menu filename/extension temps | `ZP_MENU_EXT_DOTPOS`, `ZP_MENU_EXT_CH0..CH2` — owned by `PRINTASCIIFILENAME`. No handler touches this range; plugins may reuse it |
-| `$90-$95` | StreamLargeFile | ZP_STREAM_TARGET_ADDR_LO/HI, ZP_STREAM_BYTES_REMAIN_0..3 |
+| `$8B` | Menu filename temp | `ZP_MENU_STEM_END` — owned by `PRINTASCIIFILENAME`. No handler touches `$8B-$8E`; plugins may reuse them |
 | `$FB/$FC` | NAMELOW/NAMEHIGH — nav indirect pointer | **NEVER use as temp** (SL_COLOR bug precedent) |
 | `$FD/$FE` | COLLOW/COLHIGH — color RAM indirect pointer | **NEVER use as temp** |
 
@@ -57,11 +55,10 @@ Plugin-specific temporaries: use `$FB-$FE` range carefully. These are documented
 ### 5. Plugin Conventions
 - Entry: save VIC + CPU state (`SAVESTATE` pattern)
 - Exit: `JSR PROT_ExitToMenu` inside a session (`PROT_StartTalking` first after a stream; never after `PROT_EndTalking`). The media plugins leave on RUN/STOP, SPACE or RETURN and at the end of their media.
-- Error handling: `ERROR_GATE` macro after file operations
-- File loading: `LoadFileBySize` (via CartLibHi.s)
-- Audio streaming: `JSR PROT_Stream` call (SafeStream dead abstraction was removed; `IRQ_Stream` only in `_archive/`)
+- Error handling: check the carry flag after file operations (set = failed, the error code in A)
+- Audio streaming: `JSR PROT_Stream`
 - Location on SD card: `/PLUGINS/<EXT>PLUGIN.PRG` (e.g. `/PLUGINS/WAVPLUGIN.PRG`)
-- Extension dispatch: `Filename.s` extracts extension → builds plugin path deterministically
+- Media dispatch: the menu picks the plugin from the entry type; `SET_PLUGIN_NAME` in `Filename.s` puts `KOA`, `WAV` or `CVD` into the path
 
 ### 6. Screen Code vs PETSCII vs ASCII — Critical Distinction
 - **Screen RAM** needs screen codes: A-Z = `$01-$1A`, inverted = OR `$80`
@@ -73,27 +70,16 @@ Plugin-specific temporaries: use `$FB-$FE` range carefully. These are documented
 
 ### 7. Binary Equivalence Refactor Rules
 - Before any refactor: `cp file.prg /tmp/baseline.prg`, after: `cmp /tmp/baseline.prg file.prg && echo IDENTICAL`
-- `#GETFILEINFO` CANNOT replace partial sequences where another instruction (e.g. `JSR PROT_DisableDisplay`) splits the pointer-setup from `LDY+JSR` — use `#SETADDR` + manual `LDY/JSR` instead
+- `#GETFILEINFO` CANNOT replace partial sequences where another instruction (e.g. `JSR PROT_DisableDisplay`) splits the pointer setup from the `JSR` — use `#SETADDR` + a manual `JSR` instead
 
 ---
 
-## Key C64 APIs
+## PRG loading
 
-### LoadFileBySize (CartLibHi.s)
-Standard way to load file content (max 64KB):
-1. `#GETFILEINFO buffer_addr` — retrieves FAT directory entry (32 bytes); file size at offset 28..31
-2. `#EXTRACTFILESIZE source_buf, dest_zp` — copies 4 bytes to ZP_LF_SIZE0..3
-3. Set target address: `LDA #<dest` / `STA ZP_LF_PAYLOAD_LO` / `LDA #>dest` / `STA ZP_LF_PAYLOAD_HI`
-4. `JSR LoadFileBySize`
-
-### P2TK — Phase 2 Transfer Kernel (KernalBridge.s)
-For PRGs that load into `$C000+` (trigger: `ENDADDRESS > $C002`):
-- Phase 1: LoadFileBySize to `$C000`
-- Phase 2: BVC stub at `$033B`, NMI→`$80AF`, `$01=$34` (all RAM)
-- Phase 3 (if Phase2_pages=64): P3_HANDLER at `$036A` intercepts `$FFFA-$FFFF` → TAIL_BUF (`$03BB`)
-- Data tables at `$C003`/`$C02A` (KernalBridge gap, always-readable RAM)
-- No `CLOSEFILE` — intentional (file must stay open during P2TK)
-- **Known issue**: MAIN + functions span `$C700-$D113`, with `$D000-$D113` in I/O space. Code execution from `$D000+` unreliable when `$01=$37`. Needs fix (shrink code below `$CFFF`).
+The firmware launches every PRG itself: `LoadAndLaunchOpenedFile()` in `CartApi.cpp`, the ROML loader (`IRQLoader.65s`) and the launcher in the cassette buffer (`LoaderStub.65s`). There is no PRG plugin.
+- The loader stores with `$01=$33`: reads see the ROMs, writes go to the RAM under them. So a PRG can fill memory up to `$FFFF`, the CPU vectors included, while the NMI still comes through the KERNAL and `$0318`.
+- ROML is visible only while LORAM and HIRAM are both 1. A transfer handler in ROML cannot run with `$01=$34` or `$35`.
+- BASIC's CHRGET lives at `$73-$8A`. Whatever writes there must run `$E3BF` before a BASIC program starts.
 
 ---
 
@@ -109,7 +95,7 @@ For PRGs that load into `$C000+` (trigger: `ENDADDRESS > $C002`):
 Current firmware behavior from source:
 - Cold boot is IRQHack64-style: `IOSetup()` drives `/RESET` HIGH from the start (no AVR-held reset). The C64 cold-boots to BASIC on its own ~50 ms RC reset; AVR runs `delay(300)` + SD init + `cartApi.Init()` in parallel. By the time the user can press SEL, runtime is ready.
 - `TransferMenu()` is called only on explicit short `SEL` press, not automatically at boot.
-- `CartApi::Init()` resets directory state via `dirFunc.ReInit()`, which also counts the root entries.
+- `CartApi::Init()` resets directory state via `dirFunc.ToRoot()`, which also counts the root entries.
 - A short SEL opens the menu in the directory of the last launch: `TransferMenu()` calls `dirFunc.Reopen()`, which walks there again from the root, and falls back to the root if it can no longer be entered. A card that `recoverSD()` initialized again starts at the root. The menu asks for page `DIR_PAGE_LAST` and gets the page it was left on, with the cursor row in the last byte of the answer.
 - The menu shows its title picture only on the first start after power-up: the last byte of the transfer header (`ZP_MENU_TITLE_SHOWN`, `$72`) is 1 on every later one.
 - After a launch transfer the firmware closes the file and hides the cartridge. It listens again only after a plugin launch, for the plugin's handshake.
@@ -162,17 +148,19 @@ There is no dedicated plugin for CRT files; the loader path is a first-class fea
 
 ### Command Numbers (CartApi.h)
 ```
-COMMAND_OPEN_FILE=2, COMMAND_CLOSE_FILE=3, COMMAND_READ_FILE=78
+COMMAND_OPEN_FILE=2, COMMAND_CLOSE_FILE=3
+COMMAND_SEEK_FILE=6
 COMMAND_GET_INFO_FOR_FILE=8, COMMAND_GET_PATH=9
-COMMAND_READ_DIR=10, COMMAND_CHANGE_DIR=11
-COMMAND_STREAM=25, COMMAND_VIDEO_STREAM=26, COMMAND_READ_NEXT_CHUNK=27
+COMMAND_READ_DIR=10
+COMMAND_INVOKE_WITH_NAME=23, COMMAND_INVOKE_WITH_INDEX=24
+COMMAND_STREAM=25, COMMAND_VIDEO_STREAM=26
 COMMAND_END_TALKING=30, COMMAND_EXIT_TO_MENU=31
 COMMAND_CHANGE_DIR_INDEX=33, COMMAND_GET_MEMORY_STATUS=34, COMMAND_GET_MEDIA_PATH=35
 ```
 
 ### Memory Constraints (ATmega328P — CRITICAL)
-- Flash usage is 27844 B in release and 31516 B in debug out of 32768 B.
-- Static SRAM usage is 1473 B in release and 1483 B in debug out of 2048 B.
+- Flash usage is 23676 B in release and 27120 B in debug out of 32768 B.
+- Static SRAM usage is 1452 B in release and 1462 B in debug out of 2048 B.
 - The harness reports the smallest observed stack margin for each scenario.
   The menu footer measures free SRAM at one instant during a status request.
 
@@ -222,8 +210,7 @@ internal cache could poison subsequent `sd.chdir(LFN)` calls. The fix is to
 always resolve the basename to its on-disk 8.3 SFN before any `sd.*` call:
 
 ```cpp
-// In the C64-facing handlers (HandleInvokeWithName, HandleOpenFile,
-// HandleDeleteFile, HandleDeleteDirectory):
+// In the C64-facing handlers (HandleInvokeWithName, HandleOpenFile):
 char sfnBuf[16];                                   // 8.3 + NUL fits in 13
 if (dirFunc.FindFileSFN(name, strlen(name),
                         sfnBuf, sizeof(sfnBuf))) {
@@ -252,9 +239,8 @@ are already 8.3 (`ELITE.KOA`) round-trip identically.
   else fileName[MAX_ARGUMENTS_LENGTH-1] = 0;
   ```
 - Debug log format: `<millis> [LEVEL][CATEGORY] message` — e.g. `363 [INFO][DIR] Changed to ROOT`, `7264 [ERR ][DIR] chdir FAIL PLUGINS`
-- Categories: `SYS`, `SD`, `DIR`, `FILE`, `PROTO`, `PRG`, `ERR`
+- Categories: `SYS`, `SD`, `DIR`, `FILE`, `STREAM`; `ERR` is a level
 - A line that needs data uses `LOGIV`/`LOGEV`: `LOGIV(DIR, "RD pg=%u cnt=%u", page, count)`. At most two values, each passed as `uint16_t`; `%s` takes a RAM string, `%S` a PROGMEM one, `%l` a 32-bit value wrapped in `LOG_U32()`. Never log inside a `noInterrupts()` burst: polled TX costs ~7 ms per 40-byte line. Never log inside a loop that polls `ReceiveHandler()` for a handshake either: identifier bits are decoded by that polling, so a log line drops them. Once IN_TRANSMISSION, the IO2 ISR assembles bytes into a 31-byte queue and a log line is safe (one byte takes 4 ms or more).
-- `LOG_ENABLE_PRG` and `LOG_ENABLE_PROTO` are OFF by default
 
 ### Hardware Notes (PCB v3)
 - **Pin swap vs breadboard**: IO2=D3 (INT1), EXROM=D2 (PD2). Previously IO2=D2/INT0. PIND bitmask: IO2→0x08
@@ -300,7 +286,6 @@ deploy-release.bat                               # full release deploy
 | `EasySD/Loader/Common/EasySD.inc` | EasySD-specific constants |
 | `EasySD/Loader/Common/System.inc` | Standard C64 addresses and KERNAL vectors |
 | `EasySD/Menu/EasySD/EasySDMenu.s` | Main menu (entry $0801) |
-| `EasySD/Loader/Bridges/KernalBridge/KernalBridge.s` | P2TK PRG loader |
 | `Arduino/EasySD/EasySD.ino` | Arduino entry point |
 | `Arduino/EasySD/CartApi.cpp` | Command routing |
 | `Arduino/EasySD/DirFunction.cpp` | Directory navigation |
