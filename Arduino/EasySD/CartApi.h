@@ -22,6 +22,7 @@
 #define UNSUPPORTED_CRT       0x14  // not a single 8 KB ROML (type 0 or REX) or Ultimax CHIP
 #define PATH_TOO_LONG         0x15
 #define UNSUPPORTED_WAV       0x16  // a WAV, but not 8-bit mono PCM near 10947 Hz
+#define UNSUPPORTED_SID       0x17  // a SID file, but not a PSID tune SidPlayer can run
 #define SUCCESSFUL            0x80
 
 // ============================================================================

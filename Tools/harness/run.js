@@ -7,6 +7,7 @@ import { DECODE } from '@sfotty-pie/sfotty';
 import { Board, flashImage } from './board.js';
 import { StreamTiming, VideoTiming, cvdFile, CVD_RASTER, watchCvdDisplay } from './timing.js';
 import { Card, makeDisk } from './sd.js';
+import { psid, testTune } from './sid.js';
 
 const { values: args } = parseArgs({ options: {
   roms: { type: 'string' }, hex: { type: 'string' }, trace: { type: 'boolean' },
@@ -151,7 +152,7 @@ function wav(samples, { format = {}, tagged = false } = {}) {
 }
 
 // Media scenarios: launch from the menu through /PLUGINS/<EXT>PLUGIN.PRG.
-const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD', 'cvd-slow': 'VIDEO.CVD' };
+const MEDIA = { 'wav': 'SOUND.WAV', 'wav-digimax': 'SOUND.WAV', 'cvd': 'VIDEO.CVD', 'cvd-slow': 'VIDEO.CVD', 'sid': 'TUNE.SID' };
 const WAV_RATE = 10947, CVD_PICTURES = 7, CVD_FPS = 15;
 // return-dir: a Koala picture saved as a PRG ($6000, 10003 bytes), and the directory
 // two long names deep that every launch there must come back to.
@@ -238,6 +239,9 @@ function simulate(scenario, power, expectLoader = false) {
     [{ name: 'LOWLOAD.PRG', bytes: prg(0x2a7, Buffer.alloc(93, 0xea)) }, damaged],
     [{ name: 'OVERTOP.PRG', bytes: prg(0xc000, Buffer.alloc(0x4100, 0xea)) }, damaged],
     [{ name: 'PICTURE.PRG', bytes: PICTURE }, 'PLUGIN MISSING: KOAPLUGIN.PRG'],
+    // An RSID, and a PSID cut off after its header.
+    [{ name: 'RSID.SID', bytes: psid(testTune(0x1000), { magic: 'RSID', play: 0 }) }, 'SID TYPE NOT SUPPORTED'],
+    [{ name: 'SHORT.SID', bytes: psid(Buffer.alloc(0)) }, damaged],
     [{ name: 'SIXTEEN.WAV', bytes: wav(noise(3000, 1), { format: { bits: 16 } }) }, WAV_REFUSED],
     [{ name: 'SOUND.WAV', bytes: wav(noise(3000, 1)) }, 'PLUGIN MISSING: WAVPLUGIN.PRG'],
     [{ name: 'SPEED44.WAV', bytes: wav(noise(3000, 1), { format: { rate: 44100 } }) }, WAV_REFUSED],
@@ -261,13 +265,17 @@ function simulate(scenario, power, expectLoader = false) {
   const sid8580 = scenario === 'wav';
   const sound = noise(sid8580 ? 65536 + 3000 : 3000, 1);
   const video = cvdFile(CVD_PICTURES, CVD_FPS, length => noise(length, 2));
+  // $1000-$b4ff, over the player's own program and into the EPROM's window.
+  const tuneData = testTune(0x1000, 0xa500);
+  const tune = psid(tuneData, { songs: 2, title: 'Harness', flags: 0x24 });
   // Match mark_sd_system_items_hidden() in the Windows release bundle.
   const plugins = names => ({ name: 'PLUGINS', hidden: true, files: names.map(name =>
     ({ name, hidden: true, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
   if (media) {
     files = [
-      plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG']),
+      plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG', 'SIDPLUGIN.PRG']),
       { name: 'SOUND.WAV', bytes: wav(sound, { tagged: true }) },
+      { name: 'TUNE.SID', bytes: tune },
       { name: 'VIDEO.CVD', bytes: video },
     ];
   }
@@ -589,7 +597,8 @@ function simulate(scenario, power, expectLoader = false) {
       }
     }
     const value = busRead(addr, options);
-    if (addr === 0x80ab && board.stream && cpu.RDY) {
+    // $01=$34: RAM everywhere, the dummy read of SidPlayer's store to $80ab.
+    if (addr === 0x80ab && board.stream && cpu.RDY && board.c64.bank & 3) {
       if (!board.c64.exrom || (board.c64.bank & 3) !== 3) board.stream.fail('ROML hidden');
       board.stream.read(board.c64.cycle, board.busTime, board.c64.stalls, value);
     }
@@ -955,6 +964,59 @@ function simulate(scenario, power, expectLoader = false) {
       }
       return board.nmi;
     }
+    if (scenario === 'sid') {
+      const ts = symbols('sidplugin.txt');
+      const plugin = board.resets + 1;
+      let finish, timing;
+      const fetch = cpu.onFetch;
+      cpu.onFetch = pc => {
+        if (board.resets === plugin && !timing) {
+          assert.notEqual(pc, ts.FAILED, 'SID plugin could not open ' + media);
+          if (pc === ts.STREAMING) finish = startStream('cvd-slow', tune);
+          if (pc === 0x1000 && finish) {
+            assert.equal(board.stream.count, tune.length, 'File bytes read');
+            timing = finish();
+          }
+        }
+        if (fetch) fetch(pc);
+      };
+      const start = board.ms;
+      assert.ok(board.run(15000, () => timing), 'SID init never called');
+      cpu.onFetch = fetch;
+      assert.equal(board.c64.exrom, false, 'Cartridge visible to the tune');
+      const wrong = tuneData.findIndex((byte, i) => byte !== ram[0x1000 + i]);
+      assert.equal(wrong, -1, 'Tune RAM mismatch at $' + (0x1000 + wrong).toString(16));
+      pass(tuneData.length + ' bytes of the tune exact, ' + Math.round(board.ms - start) + ' ms after RETURN, ' + timing);
+      const played = count => {
+        const from = ram.readUInt16LE(0x902);
+        board.run(1000);
+        assert.ok(Math.abs(ram.readUInt16LE(0x902) - from - 50) <= 1, 'Play calls a second');
+        assert.equal(ram[0x900], count - 1, 'Song number at init');
+        assert.match(screenText(ram, 13, 1, true), RegExp('^ Song +' + count + ' of 2 '));
+      };
+      board.run(100);
+      played(1);
+      assert.match(screenText(ram, 14, 1, true), /^ Time +00:01 /);
+      assert.match(screenText(ram, 4, 1, true), /^ {3}Harness /);
+      assert.match(screenText(ram, 17, 1, true), /^ Your SID +6581 /);
+      assert.equal(screenText(ram, 19, 1, true).trim(), 'Made for the other SID model');
+      tapKey(5, 4);
+      board.run(200);
+      played(2);
+      pass('Two songs at 50 calls a second, the clock and the screen');
+      // A short tap: the player leaves within 110 ms, before tapKey() is over.
+      board.c64.key = [7, 4];
+      board.run(45);
+      board.c64.key = null;
+      checkExitToMenu('SPACE during ' + media);
+      cursorTo(files.findIndex(file => file.name === media));
+      key(13);
+      const again = board.resets + 1;
+      assert.ok(board.run(15000, () => board.resets === again && ram.readUInt16LE(0x902) > 20 && ram[0x900] === 0 &&
+        !board.c64.exrom && at(0x1003)), 'SID did not play again');
+      checkSelToMenu('SEL during ' + media, files.findIndex(file => file.name === media));
+      return board.nmi;
+    }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
       board.run(200);
       assert.ok(board.c64.exrom, 'Idle menu session without cartridge');
@@ -991,7 +1053,7 @@ function simulate(scenario, power, expectLoader = false) {
         keyWait(13, 4000);
         assert.equal(board.resets, resets, file.name + ' launched');
         // The menu refuses .KOA itself; the firmware logs the code of the rest.
-        const code = { 'CRT TYPE NOT SUPPORTED': '14', [damaged]: '11', [WAV_REFUSED]: '16' }[text] ??
+        const code = { 'CRT TYPE NOT SUPPORTED': '14', [damaged]: '11', [WAV_REFUSED]: '16', 'SID TYPE NOT SUPPORTED': '17' }[text] ??
           { D: '13', M: '12' }[text.match(/^PLUGIN (.)/)?.[1]];
         if (code) logged(lines, RegExp('reply error \\$' + code + '$'));
         assert.ok(board.c64.io[0x11] & 0x10, 'Display left off after ' + file.name);

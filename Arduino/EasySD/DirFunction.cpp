@@ -20,6 +20,7 @@ uint8_t EntryTypeFromName(const char* name) {
     if (!strcasecmp_P(extension, PSTR(".crt"))) return ENTRY_TYPE_CRT;
     if (!strcasecmp_P(extension, PSTR(".wav"))) return ENTRY_TYPE_WAV;
     if (!strcasecmp_P(extension, PSTR(".cvd"))) return ENTRY_TYPE_CVD;
+    if (!strcasecmp_P(extension, PSTR(".sid"))) return ENTRY_TYPE_SID;
   }
   return ENTRY_TYPE_FILE;
 }

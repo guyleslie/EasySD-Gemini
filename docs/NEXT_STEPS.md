@@ -1,34 +1,46 @@
 # Next Steps
 
-Working plan, last updated 2026-12-21. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-22. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
 ---
 
-## Status snapshot (measured 2026-12-21)
+## Status snapshot (measured 2026-12-22)
 
 | | Flash | RAM |
 |---|---|---|
-| release | 24584 / 32768 B (75%, 8184 B free) | 1452 / 2048 B (596 B free) |
-| debug | 28040 / 32768 B (85%, 4728 B free) | 1462 / 2048 B (586 B free) |
+| release | 24944 / 32768 B (76%, 7824 B free) | 1452 / 2048 B (596 B free) |
+| debug | 28400 / 32768 B (86%, 4368 B free) | 1462 / 2048 B (586 B free) |
 
 Dead code went on 2026-12-21: commands no C64 program sends, unused library
-routines and macros, the menu's old start-up code. Not yet run on the C64; flash
-the Nano and copy the SD content together. The 192-byte launcher, which now waits for the border before it turns the
+routines and macros, the menu's old start-up code. Tried on the C64 on
+2026-12-22, all in order. The 192-byte launcher, which now waits for the border before it turns the
 display on (one garbled picture in ~1% of the starts before), is embedded in the Nano image. The EPROM code has
 not changed.
 
-WAV and CVD files are now checked while the menu is up (2026-12-21, PC-tested
-only): a wrong format is named on the status line instead of playing as noise,
-and tags around the samples are skipped. `EASYSD_API_VERSION` is 5. To try on
-hardware: a 16-bit or 44.1 kHz WAV, a WAV with tags, an old CVD.
+WAV and CVD files are now checked while the menu is up (2026-12-21, on the C64
+since 2026-12-22): a wrong format is named on the status line instead of playing as noise,
+and tags around the samples are skipped. `EASYSD_API_VERSION` was 5 then.
+
+**SID player, first version (2026-12-22, PC-tested only).** `SIDPLUGIN.PRG` plays
+PSID tunes with their own play routine: title, author, release, elapsed time,
+song selection (`.` `,` `+` `-`), the SID found and the one the tune was made
+for. `EASYSD_API_VERSION` is 6: flash the Nano and copy the SD content together.
+All 34 such tunes of a mixed sample of 55 load byte-exact and are called at the
+right rate on the C64 model; how they sound has to be judged on the board. Next,
+in this order:
+
+- song lengths: the file has none; a PC tool can take them from the HVSC list;
+- RSID and tunes that install their own interrupt (play address 0);
+- BASIC tunes, if worth it;
+- switching an ARMSID between 6581 and 8580: its protocol is not known yet.
 
 ### PC verification of API v2
 
-The [PC harness](../Tools/harness/README.md) runs 32 scenarios on both firmware
+The [PC harness](../Tools/harness/README.md) runs 33 scenarios on both firmware
 profiles. The minimum observed gap between the AVR stack and static data
-was 200 B in release and 192 B in debug. The latest
+was 193 B in release and 194 B in debug. The latest
 ROML byte read was 21 PAL cycles after the NMI edge. The 61 KiB PRG left at
 least 22 cycles idle between handlers and the following edge. Dropping NMI
 300 deliberately failed at edge 301 with 300 handler reads.

@@ -778,6 +778,7 @@ PLUGIN_MATRIX = [
     # (rel_path_from_irq_root, asm_file, out_basename)
     ("Plugins/CvdPlayer",               "CvdPlayer.s",        "cvdplugin"),
     ("Plugins/KoalaDisplayer",          "KoalaDisplayer.s",   "koaplugin"),
+    ("Plugins/SidPlayer",               "SidPlayer.s",        "sidplugin"),
     ("Plugins/WavPlayer",               "WavPlayer.s",        "wavplugin"),
 ]
 
@@ -1285,7 +1286,7 @@ Examples:
                                           "menu-reset", "menu-sel", "card-swap", "launch-errors", "partial-command",
                                           "empty", "fat32", "path-limits", "prg-banks", "keyboard",
                                           "no-card", "not-fat", "bad-menu", "read-error", "read-timeout", "prg-read-error",
-                                          "wav", "wav-digimax", "cvd", "cvd-slow", "timing", "all"],
+                                          "wav", "wav-digimax", "cvd", "cvd-slow", "sid", "timing", "all"],
                    default="normal", help="PC harness scenario (default: normal)")
     p.add_argument("--trace", action="store_true", help="Show harness bus events and firmware UART")
     p.add_argument("--debug", action="store_true", help="Arduino debug firmware (SERIAL ON) for harness / arduino-compile / arduino-upload-isp")
@@ -1321,6 +1322,8 @@ def main(argv: Sequence[str]) -> int:
         build_plugins(ctx, ensure_core_prereq=False)  # the media scenarios put them in /PLUGINS
         if args.scenario.startswith("wav") or args.scenario in ("all", "timing"):
             run_cmd([node, "--test", harness / "wav.test.js"], cwd=ctx.repo_root)
+        if args.scenario in ("sid", "all"):
+            run_cmd([node, "--test", harness / "sid.test.js"], cwd=ctx.repo_root)
         size = arduino_compile(ctx, debug_mode=args.debug, output_dir=out, cache_size=False)
         cmd = [node, harness / "run.js", "--scenario", args.scenario]
         if size:

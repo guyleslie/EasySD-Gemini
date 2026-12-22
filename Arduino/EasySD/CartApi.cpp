@@ -338,6 +338,35 @@ static bool IsPlayableCvd(File& file) {
          head[4] >= 5 && head[4] <= 50 && Le16(head + 5) != 0;
 }
 
+// A PSID tune with a play routine of its own, loaded between $0800 (the
+// player shows its screen below) and $FFFF. RSID and BASIC tunes, and those
+// that install an interrupt instead (play address 0), need a C64 set up for
+// them; MUS data needs its player. Header words are big-endian, except a load
+// address that comes with the data.
+static uint8_t CheckSid(File& file) {
+  uint8_t* head = sharedBuf.ni + 194;
+  if (!file.seekSet(0) || file.read(head, 0x78) != 0x78 || memcmp_P(head + 1, PSTR("SID"), 3) != 0) {
+    return INVALID_CONTENT;
+  }
+  if (head[0] == 'R') return UNSUPPORTED_SID;
+  const uint8_t dataAt = head[7];
+  if (head[0] != 'P' || head[4] || head[5] < 1 || head[5] > 4 || head[6] ||
+      (dataAt != 0x76 && dataAt != 0x7C)) {
+    return INVALID_CONTENT;
+  }
+  if (!(head[12] | head[13]) || (head[5] > 1 && (head[0x77] & 1))) return UNSUPPORTED_SID;
+  uint32_t start = ((uint16_t)head[8] << 8) | head[9];
+  uint32_t length = file.fileSize() - dataAt;
+  if (start == 0) {
+    if (!file.seekSet(dataAt) || file.read(head, 2) != 2) return INVALID_CONTENT;
+    start = Le16(head);
+    length -= 2;
+  }
+  // A file of no more than its header wraps to a length past 64 KB.
+  if (length == 0 || start + length > 0x10000UL || length > 0xFFFFUL) return INVALID_CONTENT;
+  return start < 0x0800 ? UNSUPPORTED_SID : SUCCESSFUL;
+}
+
 // Bytes 28-31 of the page: the file size. Bytes 32-33 and 36-39: where the
 // samples of a WAV start and how many there are, 0 for any other file.
 void CartApi::HandleGetInfoForFile() {
@@ -385,7 +414,7 @@ void CartApi::HandleGetPath(bool media) {
     uint8_t type;
     char* name = path + 64;
     if (!dirFunc.GetEntryByDirIdx(s_pageRows[row], name, 64, &type) ||
-        (type != ENTRY_TYPE_WAV && type != ENTRY_TYPE_CVD)) {
+        (type != ENTRY_TYPE_WAV && type != ENTRY_TYPE_CVD && type != ENTRY_TYPE_SID)) {
       HandleResponse(FILE_NOT_FOUND, 1);
       return;
     }
@@ -402,6 +431,7 @@ void CartApi::HandleGetPath(bool media) {
     uint16_t start;
     uint32_t length;
     const uint8_t refusal = type == ENTRY_TYPE_WAV ? FindWavSamples(workingFile, start, length)
+        : type == ENTRY_TYPE_SID ? CheckSid(workingFile)
         : IsPlayableCvd(workingFile) ? SUCCESSFUL : INVALID_CONTENT;
     workingFile.close();
     if (refusal != SUCCESSFUL) {

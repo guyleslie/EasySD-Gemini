@@ -5,6 +5,7 @@ ENTRY_TYPE_DIR  = $04
 ; $08 was .KOA: Koala pictures are PRGs now, the firmware tells them apart.
 ENTRY_TYPE_WAV  = $09
 ENTRY_TYPE_CVD  = $0A
+ENTRY_TYPE_SID  = $0B
 
 ; ------------------------------------------------------------
 ; Name of the plugin for a media type, "/PLUGINS/<EXT>PLUGIN.PRG". The
@@ -13,6 +14,7 @@ ENTRY_TYPE_CVD  = $0A
 PLUGIN_EXT_KOA = 0
 PLUGIN_EXT_WAV = 3
 PLUGIN_EXT_CVD = 6
+PLUGIN_EXT_SID = 9
 
 ; Input : X = PLUGIN_EXT_*, Changed : A, X, Y
 SET_PLUGIN_NAME
@@ -27,6 +29,6 @@ SET_PLUGIN_NAME
 
 	.enc "none"
 PLUGIN_EXTS
-	.text "koawavcvd"
+	.text "koawavcvdsid"
 PLUGINNAME
 	.null "/PLUGINS/???PLUGIN.PRG"

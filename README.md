@@ -14,10 +14,11 @@ EasySD is a DIY expansion cartridge for the Commodore 64. An Arduino Nano reads 
 
 - Browse folders and load `.PRG` programs directly from SD card — a typical 50 KB game loads in about 4 seconds
 - Plugin system for additional file types — loaded on demand
-- Supported file formats: `.PRG` (programs; Koala pictures saved as PRGs open in the Koala viewer), `.CRT`, `.WAV` (audio), `.CVD` (CVD video)
+- Supported file formats: `.PRG` (programs; Koala pictures saved as PRGs open in the Koala viewer), `.CRT`, `.WAV` (audio), `.SID` (PSID tunes), `.CVD` (CVD video)
 - FAT16 / FAT32, any SD card capacity, long filenames supported
 - C64 boots normally to BASIC
 - Short press MENU/RESET (SEL) button → open menu, in the folder the last program or media file was started from; long press → return to BASIC
+- SID player with the title, author and release, the elapsed time, song selection and detection of the SID chip
 - Pictures, sound and video go back to the menu on RUN/STOP, SPACE or RETURN, and sound and video also at their end
 
 ---
@@ -47,6 +48,7 @@ SD:/
 ├── PLUGINS/
 │   ├── KOAPLUGIN.PRG   ← Koala viewer for Koala pictures saved as .PRG
 │   ├── WAVPLUGIN.PRG   ← WAV audio player
+│   ├── SIDPLUGIN.PRG   ← SID player
 │   └── CVDPLUGIN.PRG   ← CVD video player
 ├── GAMES/
 │   └── MYGAME.PRG
@@ -57,6 +59,8 @@ SD:/
 FAT16 or FAT32. Directory and media paths fit in 63 bytes including the leading slash. The menu displays the first 31 bytes of each name and selects the full entry by its FAT index.
 
 WAV files must be 8-bit mono PCM at about 11 kHz (10947 Hz is exact); `Tools/wavtoeasysd.py` converts other audio. The menu names a file it cannot play.
+
+SID files must be PSID tunes with their own play routine that load at `$0800` or above: most of the music taken from games and demos. RSID and BASIC tunes are refused for now. `.` or `+` plays the next song of the file, `,` or `-` the one before. A tune written for more than one SID plays on the one in the machine.
 
 **Update the Nano firmware and EASYSD.PRG together.** They must come from the same release. An older menu or firmware produces the version error screen. This update leaves the cartridge EPROM unchanged.
 
@@ -117,7 +121,7 @@ On Windows, deploy keeps `EASYSD.PRG`, `PLUGINS/`, and plugin PRGs hidden after 
 
 ## PC integration tests
 
-The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 or FAT32 card. The 32 scenarios cover cold boot, keyboard scanning, directory and media selection, file transfers, playback timing and recovery from missing or damaged SD data. Run `python Tools/build.py harness --scenario timing --trace` to check power-on sequencing, the WAV sample clock and the CVD raster transfers. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
+The [EasySD test harness](Tools/harness/README.md) runs the compiled Nano firmware, cartridge EPROM and C64 software together on a virtual PAL C64 with an in-memory FAT16 or FAT32 card. The 33 scenarios cover cold boot, keyboard scanning, directory and media selection, file transfers, playback timing and recovery from missing or damaged SD data. Run `python Tools/build.py harness --scenario timing --trace` to check power-on sequencing, the WAV sample clock and the CVD raster transfers. It uses Node.js 22 or 24, the build tools above and local C64 ROMs from VICE. No board, programmer or physical SD card is needed.
 
 ```bash
 npm ci --prefix Tools/harness --ignore-scripts  # once per checkout

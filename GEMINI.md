@@ -6,7 +6,7 @@ constraints that are not obvious from the code. Always check the code itself —
 
 - **Current Version**: Post-v3.1.3 / v0.5-era firmware baseline (BASIC-first cold boot, PCB v3, 2026-04-18)
 - **Current stable hardware baseline**: boot to BASIC ✅, SEL -> menu ✅, directory navigation ✅, PRG loading ✅
-- **Current plugin status note**: WavPlayer, CvdPlayer and KoalaDisplayer work on real hardware (2026-12-20). PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
+- **Current plugin status note**: WavPlayer, CvdPlayer and KoalaDisplayer work on real hardware (2026-12-20). SidPlayer (PSID) is PC-tested only (2026-12-22). PetsciiDisplayer was removed from the tree (`41b6a8f`). EasySD does not support multi-disk games. For current status, the ranked backlog and what to do next, `docs/NEXT_STEPS.md` is the plan of record; this file describes patterns, not status.
 
 ---
 

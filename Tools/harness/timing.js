@@ -166,8 +166,9 @@ export class VideoTiming {
   }
 
   finish() {
-    // The player's last strobe asks for the next chunk's marker, which it never reads.
-    if (this.pending && this.left) this.fail('/IO2 without ROML read');
+    // The player's last strobe asks for the next chunk's marker or, for a
+    // tune that ends inside a chunk, the byte after it. It never reads that.
+    if (this.pending && this.left && this.count < this.bytes.length) this.fail('/IO2 without ROML read');
     return this.count + ' file bytes, ' + this.busy + ' BUSY markers, /IO2 every ' + this.minSpacing +
       '+ cycles, read ' + this.minGap + '+ cycles after it, max page delay ' + us(this.maxDelay) +
       ' us, min margin ' + us(this.minSlack) + ' us after ' + us(this.setup) + ' us setup';

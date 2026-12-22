@@ -10,6 +10,7 @@
 // 0x08 was .KOA: Koala pictures are PRGs now (IsKoalaPrg in CartApi.cpp).
 #define ENTRY_TYPE_WAV  0x09
 #define ENTRY_TYPE_CVD  0x0A
+#define ENTRY_TYPE_SID  0x0B
 
 // ENTRY_TYPE_* by the extension of a file name, in any case.
 uint8_t EntryTypeFromName(const char* name);

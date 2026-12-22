@@ -1,0 +1,362 @@
+; Resident.s - the part of SidPlayer that stays while a tune plays.
+;
+; SidPlayer.s assembles this file twice, at $1000 and at $1100: the bytes that
+; differ are address high bytes, and that is all it takes to move the code to
+; any page. The plugin writes the tune's data into the bytes marked "set by
+; the plugin" and starts it at START, with the video stream running, the first
+; chunk of the file in HEADER and interrupts off.
+;
+; It uses zero page only while it loads and when it leaves, never while the
+; tune plays: the tune may have all of it. No interrupt is used either. The
+; main loop polls CIA1 timer A and calls the play routine, so nothing the
+; tune does to the vectors matters.
+
+START
+	; What came behind the header first, then the stream.
+	LDX #0				; set by the plugin: where the data starts
+R_DATAAT = * - 1
+TAIL	STX $FD
+	LDA HEADER,X
+	JSR PUT
+	BEQ LOADED
+	LDX $FD
+	INX
+	CPX #VIDEO_CHUNK
+	BNE TAIL
+MARKER	LDA CARTRIDGE_BANK_VALUE
+	CMP #VIDEO_READY
+	BEQ CHUNK
+	BIT MODULATION_ADDRESS		; the card is behind: ask again
+	JSR DELAY12
+	JMP MARKER
+CHUNK	BIT MODULATION_ADDRESS
+	JSR DELAY12
+	LDA #VIDEO_CHUNK
+	STA $FD
+BYTE	LDA CARTRIDGE_BANK_VALUE
+	BIT MODULATION_ADDRESS
+	JSR PUT
+	BEQ LOADED
+	DEC $FD
+	BNE BYTE
+	BEQ MARKER			; always
+
+; Store A at the next address of the tune, in RAM whatever lies over it.
+; Out: Z set after the last byte.
+PUT	LDX #$34			; RAM everywhere
+	STX $01
+	LDY #0
+	STA ($FB),Y
+	LDX #$37
+	STX $01
+	INC $FB
+	BNE +
+	INC $FC
++	LDX $FB
+	CPX #0				; set by the plugin: the end address
+R_END_LO = * - 1
+	BNE DELAY12
+	LDX $FC
+	CPX #0
+R_END_HI = * - 1
+DELAY12	RTS
+
+LOADED
+	; The firmware hides the cartridge and listens again 300 ms after the
+	; last strobe. Until then the RAM at $8000 is behind the EPROM.
+	JSR WAIT
+	LDA #1				; set by the plugin: 1 = PAL machine
+R_PAL = * - 1
+	STA $02A6
+	LDA #<NMI			; RESTORE, should the tune release /NMI
+	STA $0318
+	LDA #>NMI
+	STA $0319
+
+; Start the song SONG.
+NEWSONG
+	SEI
+	CLD
+	LDX #$FF
+	TXS
+	LDA #$35
+	STA $01
+	LDA #$7F
+	STA $DC0D
+	STA $DD0D
+	JSR SILENCE
+	LDX #2				; zero page as after a reset, for any song
+-	STA 0,X
+	INX
+	BNE -
+	LDA #$0F
+	STA $D418
+	LDX #6				; time 00:00, song number 000
+	LDA #$30
+-	STA DIGITS,X
+	DEX
+	BPL -
+	LDY SONG			; then count up to SONG + 1
+	INY
+-	LDX #6
+	JSR COUNT
+	DEY
+	BNE -
+	LDX #0				; no leading zeros
+-	LDA DIGITS + 4,X
+	CPY #0
+	BNE +
+	CPX #2
+	BEQ +
+	CMP #$30
+	BNE +
+	LDA #$20
+	BNE ++
++	LDY #1
++	STA SONG_AT,X
+	INX
+	CPX #3
+	BNE -
+	JSR SHOWTIME
+
+	; Bit n of the big-endian speed field: 1 = the song runs on the CIA timer.
+	LDA SONG
+	CMP #32
+	BCC +
+	ORA #31				; set by the plugin: or AND #31
+R_SPEED_WRAP = * - 2
++	PHA
+	LSR
+	LSR
+	LSR
+	AND #3
+	EOR #3
+	TAX
+	PLA
+	AND #7
+	TAY
+	LDA SPEED,X
+-	DEY
+	BMI +
+	LSR
+	JMP -
++	AND #1
+	STA CIASPEED
+	ASL
+	TAX
+	LDA RATES,X
+	STA RATE
+	LDA RATES + 1,X
+	STA RATE + 1
+	JSR SETRATE
+
+	LDA #$37			; set by the plugin: $01 for init
+R_INIT_BANK = * - 1
+	STA $01
+	LDA SONG
+	TAX
+	TAY
+	JSR $FFFF			; set by the plugin: init
+R_INIT = * - 2
+	SEI
+	CLD
+	LDA #$35
+	STA $01
+	LDA CIASPEED
+	BNE +				; the tune may have set its own rate
+	JSR SETRATE
++	LDA #$11			; run, whatever init did to it
+	STA $DC0E
+	LDA $DC0D
+
+	; The clock, on CIA2: timer A at 25 Hz, timer B counts it, 25 to a second.
+	LDA #0				; set by the plugin: 1/25 s
+R_CLOCK_LO = * - 1
+	STA $DD04
+	LDA #0
+R_CLOCK_HI = * - 1
+	STA $DD05
+	LDA #24
+	STA $DD06
+	STA LASTTICK
+	LDA #0
+	STA $DD07
+	LDA #$51
+	STA $DD0F
+	LDA #$11
+	STA $DD0E
+
+PLAYLOOP
+	LDA $DC0D
+	LSR
+	BCC NOTYET
+	LDA #$37			; set by the plugin: $01 for play
+R_PLAY_BANK = * - 1
+	STA $01
+	JSR $FFFF			; set by the plugin: play
+R_PLAY = * - 2
+	SEI
+	CLD
+	LDA #$35
+	STA $01
+NOTYET
+	LDA $DD06
+	CMP LASTTICK
+	BEQ PLAYLOOP
+	; 25 times a second: the clock and the keys.
+	PHP
+	STA LASTTICK
+	PLP
+	BCC +				; the counter went on down
+	LDX #3				; round again: a second
+	JSR COUNT
+	JSR SHOWTIME
++	JSR KEYS
+	CPX LASTKEY
+	BEQ PLAYLOOP
+	STX LASTKEY
+	DEX
+	BMI PLAYLOOP			; released
+	BEQ LEAVE
+	LDA SONG
+	DEX
+	BEQ NEXT
+	; Previous song, from the first to the last.
+	SEC
+	SBC #1
+	BCS SETSONG
+	LDA LASTSONG
+	JMP SETSONG
+NEXT	CMP LASTSONG
+	BCC +
+	LDA #$FF			; from the last to the first
+	CLC
++	ADC #1
+SETSONG	STA SONG
+	JMP NEWSONG
+
+; Ask the firmware for the menu, which resets the C64 into it; again if it
+; did not hear.
+LEAVE	LDA #$37
+	STA $01
+	LDA #$7F
+	STA $DD0D
+	JSR SILENCE
+-	LDA #$64			; as PROT_StartTalking
+	JSR PROT_Send
+	LDA #$46
+	JSR PROT_Send
+	LDA #$17
+	JSR PROT_Send
+	LDA #COMMAND_EXIT_TO_MENU
+	JSR PROT_Send
+	JSR WAIT
+	JSR WAIT
+	JMP -
+
+; Out: A = 0
+SILENCE	LDA #0
+	LDX #$18
+-	STA $D400,X
+	DEX
+	BPL -
+	RTS
+
+SETRATE	LDA RATE
+	STA $DC04
+	LDA RATE + 1
+	STA $DC05
+	LDA #$11
+	STA $DC0E
+	RTS
+
+; One more on the decimal digits that end at DIGITS + X.
+COUNT	INC DIGITS,X
+	LDA DIGITS,X
+	CMP LIMITS,X
+	BCC +
+	LDA #$30
+	STA DIGITS,X
+	DEX
+	BPL COUNT
++	RTS
+
+SHOWTIME
+	LDX #1
+-	LDA DIGITS,X
+	STA TIME_AT,X
+	LDA DIGITS + 2,X
+	STA TIME_AT + 3,X
+	DEX
+	BPL -
+	RTS
+
+; The key that is down, straight from the CIA1 matrix. Out: X = 0 none,
+; 1 RUN/STOP, SPACE or RETURN, 2 "." or "+", 3 "," or "-".
+KEYS	LDA #0
+	STA $DC03
+	LDA #$FF
+	STA $DC02
+	STA $DC00			; no row: what joystick 1 holds down
+	LDA $DC01
+	STA JOYSTICK
+	LDX #1
+	LDY #%00000010			; row 0: RETURN
+	LDA #%11111110
+	JSR ROW
+	BNE +
+	LDY #%10010000			; row 7: SPACE, RUN/STOP
+	LDA #%01111111
+	JSR ROW
+	BNE +
+	INX
+	LDY #%00010001			; row 5: "+" and "."
+	LDA #%11011111
+	JSR ROW
+	BNE +
+	INX
+	LDY #%10001000			; row 5: "-" and ","
+	LDA #%11011111
+	JSR ROW
+	BNE +
+	LDX #0
++	RTS
+
+ROW	STA $DC00
+	TYA
+	AND JOYSTICK
+	STA COLUMNS
+	LDA $DC01
+	EOR #$FF
+	AND COLUMNS
+	RTS
+
+; 466 ms on PAL.
+WAIT	LDX #0
+	LDY #0
+-	NOP
+	DEX
+	BNE -
+	DEY
+	BNE -
+	RTS
+
+NMI	RTI
+
+.include "../../Loader/CartLibSend.s"
+
+LIMITS	.byte $3A, $3A, $36, $3A, $3A, $3A, $3A
+LASTKEY	.byte 1				; a key still down from the menu does not count
+; Set by the plugin:
+SONG	.byte 0				; from 0
+LASTSONG .byte 0
+SPEED	.byte 0, 0, 0, 0
+RATES	.word 0, 0			; timer A: once a picture, CIA default
+; Work:
+RATE	.word 0
+CIASPEED .byte 0
+LASTTICK .byte 0
+JOYSTICK .byte 0
+COLUMNS	.byte 0
+DIGITS	.fill 7, 0			; mm ss, song hundreds to units
+END

@@ -40,7 +40,7 @@ A `harness` cél először lefuttatja a [modell saját tesztjeit](model.test.js)
 | `menu-reset` | A C64 reset gombja a menüben. A gépnek BASIC-be kell indulnia, nem a ROML betöltőbe. Utána egy kézfogás nélküli parancsbájt a $DFxx területen nem válthat ki semmit. A rövid SEL újra betölti a menüt. |
 | `menu-sel` | Ugyanez hosszú SEL-lel a menüből. |
 | `card-swap` | Induláskor másik kártya van a foglalatban, mint a SEL megnyomásakor. A rövid SEL újrainicializálja az új kártyát, és a teljes normál teszt az új kártya fájljaival fut le. |
-| `launch-errors` | Tizenhat indítás nem sikerülhet, köztük 16 bites, sztereó, 44,1 kHz-es és csonka WAV, valamint hibás CVD. A `.KOA` fájlt már a menü elutasítja `FILE TYPE NOT SUPPORTED` szöveggel, mert ez már nem fájltípus. A többit a firmware utasítja el: hiányzó resetvektorú Ultimax CRT, 16 KiB-os CRT, Epyx FastLoad típusú (10-es) CRT, CVD üres pluginnal, négy be nem tölthető PRG, valamint hiányzó pluginú Koala-PRG és WAV. A négy PRG: üres fájl, csak betöltési cím, egy `$02A7`-es autostart, amelynek kitöltött lapja a `$0318`-as NMI-vektorra és az indítóra esne, és egy `$FFFF`-en túlnyúló program. Minden esetben vissza kell állnia a menüképnek és a színeknek, a kurzornak a kiválasztott soron kell maradnia, az állapotsorban pedig a hibaszövegnek kell megjelennie. Ilyen például a `PLUGIN MISSING: KOAPLUGIN.PRG` és a `PLUGIN DAMAGED: CVDPLUGIN.PRG`. Végül egy PRG-nek el kell indulnia ugyanabban a munkamenetben. |
+| `launch-errors` | Tizennyolc indítás nem sikerülhet, köztük 16 bites, sztereó, 44,1 kHz-es és csonka WAV, RSID és csonka SID, valamint hibás CVD. A `.KOA` fájlt már a menü elutasítja `FILE TYPE NOT SUPPORTED` szöveggel, mert ez már nem fájltípus. A többit a firmware utasítja el: hiányzó resetvektorú Ultimax CRT, 16 KiB-os CRT, Epyx FastLoad típusú (10-es) CRT, CVD üres pluginnal, négy be nem tölthető PRG, valamint hiányzó pluginú Koala-PRG és WAV. A négy PRG: üres fájl, csak betöltési cím, egy `$02A7`-es autostart, amelynek kitöltött lapja a `$0318`-as NMI-vektorra és az indítóra esne, és egy `$FFFF`-en túlnyúló program. Minden esetben vissza kell állnia a menüképnek és a színeknek, a kurzornak a kiválasztott soron kell maradnia, az állapotsorban pedig a hibaszövegnek kell megjelennie. Ilyen például a `PLUGIN MISSING: KOAPLUGIN.PRG` és a `PLUGIN DAMAGED: CVDPLUGIN.PRG`. Végül egy PRG-nek el kell indulnia ugyanabban a munkamenetben. |
 | `no-card` | Nincs kártya sem induláskor, sem a SEL megnyomásakor. A SEL után az SdFat egyszer, 2 másodpercig keresi a kártyát. A beépített hibaképernyőn a `NO SD CARD FOUND` szövegnek kell megjelennie. Hosszú SEL után a gépnek BASIC-be kell lépnie. A kártya behelyezése után a rövid SEL elindítja a menüt. |
 | `not-fat` | A kártya válaszol, de nincs rajta FAT kötet. Ennek a hibaképernyőnek a szövege `SD CARD IS NOT FAT32 OR FAT16`. Jó kártyára cserélés után a SEL elindítja a menüt. |
 | `missing-menu` | A FAT16 kártyáról hiányzik az EASYSD.PRG. A hibaképernyőn az `EASYSD.PRG NOT FOUND` szövegnek kell megjelennie. |
@@ -50,6 +50,7 @@ A `harness` cél először lefuttatja a [modell saját tesztjeit](model.test.js)
 | `wav-digimax` | A módválasztóban felfelé lépve a DIGIMAX módot választja. Az első 500 minta a CIA2 B portján (`$DD01`) megjelenő nyolcbites DigiMax-kimenettel és változó SD-késleltetéssel. A lejátszás közbeni C64-reset után a BASIC-nek kell elindulnia. |
 | `cvd` | A `VIDEO.CVD` egy CVD2 fájl: fejléc és hét 3200 bájtos kép, 15 kép/s. A teszt minden ROML-olvasást ellenőriz: a 200 bájtos láncok előtti READY vagy BUSY jelet, a fájl bájtjait és a fájl vége utáni nullákat. Minden `$DD00` bankváltáskor a megjelenő bitképnek bájtra egyeznie kell a következő képpel. A bankok sorrendje 0, 1, 2, a képek 3 vagy 4 PAL-képkockánként váltanak, és legfeljebb egy képkockát csúszhatnak a menetrendhez képest. A képernyőn lévő bitképbe nem szabad írni. Az SD-olvasások előtt 0, 31, 63 vagy 127 várakozóbájt érkezik. A végén ellenőrzi a leállást, az EXROM elrejtését és a SEL gombot. |
 | `cvd-slow` | Ugyanez lassú kártyával, 0, 31, 511 vagy 1023 várakozóbájttal. A lejátszónak BUSY jeleket kell kapnia, a képeknek pedig ilyenkor is bájtra pontosan és sorrendben kell megjelenniük, csak később. |
+| `sid` | A `TUNE.SID` egy kétszámos PSID, `$1000–$B4FF` közötti adattal, lassú kártyával. Minden bájtnak a helyére kell kerülnie, a lejátszó saját programja és az EPROM ablaka alatt is. A teszt ellenőrzi a másodpercenkénti 50 lejátszóhívást, a számváltást, az órát és a képernyőt, majd a kilépést SPACE-szel és SEL-lel. |
 | `timing` | A `cold-boot`, `wav`, `wav-digimax`, `cvd` és `cvd-slow` együttes futtatása. |
 | `keyboard` | A teszt lezárja a CIA1 mátrixának egy-egy érintkezőjét. A KERNAL olvassa be a le nyilat és a RETURN-t. A második programnak kell elindulnia. |
 | `empty` | Üres gyökérkönyvtárban a kurzor a helyén marad, és a RETURN sem küld parancsot. |
@@ -59,7 +60,7 @@ A `harness` cél először lefuttatja a [modell saját tesztjeit](model.test.js)
 | `fat32` | A menü és a PRG-k töredezett klaszterláncokon vannak. Az SD-adatblokk előtt 0, 31, 127 vagy 511 várakozó SPI-bájt érkezik. A `wav-digimax` ugyanezt a késleltetést használja FAT16-on. |
 | `read-timeout` | Az SD elfogadja a szektorolvasást, de az adatblokk nem érkezik meg. Az SdFat időtúllépése után hibaképernyő, majd sikeres újrapróbálás következik. |
 | `prg-read-error` | A PRG második szektorának hibája megszakítja az átvitelt. A program belépési pontja nem futhat le. |
-| `all` | Mind a 32 eset külön bekapcsolással, az első hibáig. |
+| `all` | Mind a 33 eset külön bekapcsolással, az első hibáig. |
 
 Minden esetben, amíg a menü fut, a teszt figyeli, mit mutat a VIC. Minden képkockának egy kész képernyővel kell egyeznie: azzal, amelyen a menü legutóbb billentyűre várt, vagy a következővel. A félig megrajzolt lista, a hiányos kurzor és a karaktersorok nélküli kép (DEN a $31-$33 sorban bekapcsolva) hiba.
 
@@ -68,6 +69,7 @@ Minden esetben, amíg a menü fut, a teszt figyeli, mit mutat a VIC. Minden kép
 ```powershell
 python Tools/build.py harness --scenario timing --trace
 node --test Tools/harness/wav.test.js
+node --test Tools/harness/sid.test.js
 node Tools/harness/run.js --scenario cold-boot --avr-start-ms 66.024 --reset-ms 80 --exrom-low --dirty-ram --trace
 node Tools/harness/run.js --scenario wav-digimax --early-irq --sd-wait-bytes 127
 node Tools/harness/run.js --scenario cvd --io2-ns 450 --setup-ns 300 --trace
@@ -88,6 +90,7 @@ A Node-parancsok az utolsó fordítás fájljait használják. A modellben mindk
 A [mérés](timing.js) minden `$DF00` kéréshez megköveteli a D és a C port írását, majd a teljes nyolcbites `$80AB` olvasást. Azonos egymást követő mintáknál is észreveszi a késést. A `min margin` az előírt tartalékon felül maradó legkisebb idő, a bájtindex nullától indul. A mérés konzervatívan a ROML-ciklus kezdetéig számol. A két CPU az AVR-utasítások határán találkozik, így a modell nem írja le az összes cikluson belüli átmenetet.
 
 - A WAV-nál a CIA1 Timer A két alulcsordulása között pontosan 90 PAL-ciklust várunk. Két kimeneti írás között SID módban 90, DigiMax módban 87–93 ciklus telhet el. Minden mintának a következő alulcsordulás előtt ki kell jutnia. A SID 15, a DigiMax 10 ciklussal a kérés után olvas. A `wav.test.js` a lefordított lejátszó megszakítását önmagában futtatja: a négy SID-mód táblázatát, a mintaszámlálót, a némítást, a 90 ciklusos kimenetet és a kilépőbillentyűket.
+- A `sid.test.js` a SID-lejátszót önmagában futtatja, a firmware helyett egy egyszerű bájtforrással ([sid.js](sid.js)): betöltés sokféle címre, a lejátszó helye, 1–256 szám, hívási ütem PAL és NTSC zenénél, `$01` beállítása, óra, billentyűk, képernyő.
 - A CVD-nél a lejátszó a `$DF00` kérés után legalább 14 ciklussal olvas, és két kérés között legalább 18 ciklus telik el. Minden 200 bájtos lánc előtt READY (`$5A`) vagy BUSY (`$00`) jelnek kell érkeznie. BUSY után a lejátszó újra kér. Az utolsó kérés a következő lánc jelét kéri, ezt a lejátszó már nem olvassa be.
 - A harnesz minden `$DD00` bankváltásnál ellenőrzi a 20 képsor bitképét, a képernyő- és színbájtokat, a VIC-regisztereket, a 0, 1, 2 bankos sorrendet és a 15 kép/s-os ütemet. A váltásnak a kép alatt, a 234. sor után kell történnie. A `--trace` kiírja a rasztersort.
 

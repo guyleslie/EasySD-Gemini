@@ -33,11 +33,12 @@ ERR_PLUGIN_DAMAGED        = $13   ; plugin has the wrong load address or size
 ERR_PATH_TOO_LONG         = $15
 ERR_UNSUPPORTED_CRT       = $14   ; not a single 8 KB ROML or Ultimax CHIP
 ERR_UNSUPPORTED_WAV       = $16   ; a WAV, but not 8-bit mono PCM near 10947 Hz
+ERR_UNSUPPORTED_SID       = $17   ; a SID file, but not a PSID tune SidPlayer can run
 
 ; Menu/firmware compatibility. The firmware refuses an EASYSD.PRG whose
 ; signature carries another value (MENU_SIGNATURE in EasySDMenu.s), so bump
 ; it whenever the menu and the firmware must be updated together.
-EASYSD_API_VERSION        = 5
+EASYSD_API_VERSION        = 6
 
 ; COMMAND_READ_DIR: the page the menu was left on (DIR_PAGE_LAST in CartApi.h)
 DIR_PAGE_LAST             = $FF
