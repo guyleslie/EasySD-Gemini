@@ -31,16 +31,32 @@ MOVER		= $0334
 IMAGE		= $E000			; RAM under the KERNAL
 SCREENRAM	= $0400
 ROW_TITLE	= 4
-ROW_AUTHOR	= 7
-ROW_RELEASED	= 10
-SONG_AT		= SCREENRAM + 13*40 + 11
-TIME_AT		= SCREENRAM + 14*40 + 11
-ROW_NOTE	= 19
+ROW_AUTHOR	= 5
+ROW_RELEASED	= 6
+ROW_PLAYING	= 11			; song number and time
+ROW_TUNE	= 16
+ROW_SID		= 17
+ROW_SECOND	= 18
+ROW_THIRD	= 19
+ROW_NOTE	= 21
+ROW_KEYS	= 24
+LEFT_AT		= 3			; the first column of the text
+VALUE_AT	= 10			; what the chip rows say
+OFF_SCREEN	= SCREENRAM + 1000	; the 24 bytes nobody sees
+
+; The menu's colours.
+BLACK		= 0
+WHITE		= 1
+CYAN		= 3			; what changes while a tune plays, and the keys
+DARK		= 11
+GREY		= 12
 
 .include "../../Loader/APIMacros.s"
 
-; PRINT text, row, column
+; PRINT text, row, column, colour
 PRINT	.macro
+	LDA #\4
+	STA INK
 	LDX #<(SCREENRAM + (\2) * 40 + \3)
 	LDY #>(SCREENRAM + (\2) * 40 + \3)
 	STX $FD
@@ -84,9 +100,10 @@ STREAMING
 	JSR SECOND_SID
 	BCS AGAIN
 	JSR MATCH_MODELS
-	JSR DRAW
 	JSR FINDROOM
-	BCS NOROOM
+	JSR DRAW
+	LDA BASE
+	BEQ NOROOM
 	JSR BUILD
 	JSR BLOCK_RESTORE
 	JSR PROT_EnableDisplay
@@ -112,7 +129,7 @@ AGAIN	JSR PROT_StartTalking
 	BCS FAILED			; always
 
 ; The tune takes all the memory the resident part could use.
-NOROOM	#PRINT STR_NOROOM, ROW_NOTE, 1
+NOROOM
 	JSR PROT_EnableDisplay
 	#EXITKEY_INIT EXITKEY_WORK
 	LDX #25				; let the firmware leave the stream
@@ -244,7 +261,7 @@ PARSE	LDA HEADER + 7
 ; BASE = the first of RESIDENT_PAGES pages below $8000 or at $C000 (visible
 ; with every $01 the player uses) that are free. Pass 1 keeps to the range the
 ; header gives for a driver, if it does; pass 2 only off the tune itself.
-; Carry set: none.
+; BASE stays 0 if there are none.
 FINDROOM
 	LDX #0				; the range allowed, first and last page
 	LDY #$FF
@@ -293,11 +310,9 @@ FR_NEXT	DEX
 	BNE FR_NONE
 	INC FLAGGED
 	BNE FINDROOM			; always
-FR_NONE	SEC
-	RTS
+FR_NONE	RTS
 FR_FOUND
 	STX BASE
-	CLC
 	RTS
 
 ; The resident part for page BASE at IMAGE, with the tune's data, and MOVER.
@@ -359,7 +374,16 @@ IMG	.function label
 	STA IMG(RA.MODEL_HI) + 1
 	LDA SECOND_AT
 	STA IMG(RA.MODEL_LO) + 1
-+	LDA MODEL_OLD
++	LDA SONG_AT
+	STA IMG(RA.R_SONG_AT)
+	LDA SONG_AT + 1
+	STA IMG(RA.R_SONG_AT) + 1
+	LDA TIME_AT
+	STA IMG(RA.R_MINUTES_AT)
+	CLC
+	ADC #3
+	STA IMG(RA.R_SECONDS_AT)
+	LDA MODEL_OLD
 	STA IMG(RA.MODELS)
 	LDA MODEL_OLD + 1
 	STA IMG(RA.MODELS) + 1
@@ -479,81 +503,167 @@ MOVER_SIZE = * - MOVER_CODE
 
 ; ------------------------------------------------------------ the screen
 
-; The mixed-case character set, everything light grey, the lines to be filled
-; in white.
+; The menu's frame and colours, with two more lines across for the three parts:
+; the tune, what plays now, the chips.
 INITSCREEN
-	LDA #0
+	LDA #DARK
 	STA $D020
+	LDA #GREY
 	STA $D021
-	LDA #$93
-	JSR CHROUT
-	LDA #$17
+	LDA #$17			; the mixed-case character set
 	STA $D018
 	LDX #0
--	LDA #$0F
+-	LDA #$20
+	STA SCREENRAM,X
+	STA SCREENRAM + $100,X
+	STA SCREENRAM + $200,X
+	STA SCREENRAM + $300,X
+	LDA #DARK
 	STA $D800,X
 	STA $D900,X
 	STA $DA00,X
 	STA $DB00,X
 	INX
 	BNE -
+	; Both sides, all the way down.
+	STX $FB
+	LDA #>SCREENRAM
+	STA $FC
+	LDX #25
+-	LDY #0
+	JSR SIDE
+	LDY #39
+	JSR SIDE
+	CLC
+	LDA $FB
+	ADC #40
+	STA $FB
+	BCC +
+	INC $FC
++	DEX
+	BNE -
+	; The rows with more than the sides.
 	LDX #39
--	LDA #$01
-	STA $D800 + ROW_TITLE * 40,X
-	STA $D800 + ROW_AUTHOR * 40,X
-	STA $D800 + ROW_RELEASED * 40,X
-	LDA #$0E
+-	LDA FRAME_TOP,X
+	STA SCREENRAM,X
+	LDA FRAME_TOP + 40,X
+	STA SCREENRAM + 40,X
+	LDA FRAME_BOTTOM,X
+	STA SCREENRAM + 9*40,X
+	STA SCREENRAM + 13*40,X
+	STA SCREENRAM + 23*40,X
+	LDA FRAME_BOTTOM + 40,X
+	STA SCREENRAM + 24*40,X
+	LDA #WHITE
 	STA $D800 + 40,X
-	LDA #$07
-	STA $D800 + ROW_NOTE * 40,X
-	STA $D800 + (ROW_NOTE + 1) * 40,X
-	STA $D800 + (ROW_NOTE + 2) * 40,X
+	STA $D800 + 9*40,X
+	STA $D800 + 13*40,X
+	STA $D800 + 23*40,X
+	STA $D800 + ROW_TITLE*40,X
+	CPX #29				; from there on the name tag
+	BCC +
+	LDA #BLACK
++	STA $D800,X
+	DEX
+	BPL -
+	LDA #WHITE			; the blocks beside the last row
+	STA $D800 + 24*40 + 1
+	STA $D800 + 24*40 + 38
+	LDX #HEAD_LENGTH - 1
+-	LDA HEAD,X
+	STA SCREENRAM + 40 + 1,X
 	DEX
 	BPL -
 	RTS
 
-DRAW	#PRINT STR_HEAD, 1, 1
-	#PRINT STR_TITLE, ROW_TITLE - 1, 1
-	#PRINT STR_AUTHOR, ROW_AUTHOR - 1, 1
-	#PRINT STR_RELEASED, ROW_RELEASED - 1, 1
-	#PRINT STR_SONG, 13, 1
-	#PRINT STR_TIME, 14, 1
-	#PRINT STR_TUNE, 16, 1
-	#PRINT STR_SID, 17, 1
-	#PRINT STR_KEYS, 22, 1
-	#PRINT STR_KEYS2, 23, 1
-	#PRINT STR_FOUND_MODEL, 17, 11
+; A piece of the frame at column Y of the row at ($FB).
+SIDE	LDA #$5D
+	STA ($FB),Y
+	LDA $FC
+	PHA
+	CLC
+	ADC #>($D800 - SCREENRAM)
+	STA $FC
+	LDA #WHITE
+	STA ($FB),Y
+	PLA
+	STA $FC
+	RTS
 
-	LDY #31
+DRAW	LDY #31
 -	LDA HEADER + $16,Y		; cut at 32 characters or the first 0,
 	JSR ASCII			; the rest was cleared
-	STA SCREENRAM + ROW_TITLE * 40 + 3,Y
+	STA SCREENRAM + ROW_TITLE * 40 + LEFT_AT,Y
 	LDA HEADER + $36,Y
 	JSR ASCII
-	STA SCREENRAM + ROW_AUTHOR * 40 + 3,Y
+	STA SCREENRAM + ROW_AUTHOR * 40 + LEFT_AT,Y
 	LDA HEADER + $56,Y
 	JSR ASCII
-	STA SCREENRAM + ROW_RELEASED * 40 + 3,Y
+	STA SCREENRAM + ROW_RELEASED * 40 + LEFT_AT,Y
 	DEY
 	BPL -
 
-	; The number of songs, three digits at most.
+	LDA BASE
+	BNE +
+	#PRINT STR_NOROOM, ROW_PLAYING, LEFT_AT, WHITE
+	JMP DR_LEAVE
++	LDA HEADER + 14			; one song: only the time, nothing to select
+	BNE DR_SONGS
+	LDX HEADER + 15
+	DEX
+	BNE DR_SONGS
+	#PRINT STR_TIME, ROW_PLAYING, LEFT_AT, DARK
+	#PRINT STR_ZERO, ROW_PLAYING, LEFT_AT + 5, CYAN
+	LDA #<(SCREENRAM + ROW_PLAYING * 40 + LEFT_AT + 5)
+	STA TIME_AT
+DR_LEAVE
+	#PRINT STR_SPACE, ROW_KEYS, LEFT_AT, CYAN
+	#PRINT STR_MENU, ROW_KEYS, LEFT_AT + 6, DARK
+	JMP DR_CHIPS
+
+DR_SONGS
+	#PRINT STR_TIME, ROW_PLAYING, 27, DARK
+	#PRINT STR_ZERO, ROW_PLAYING, 32, CYAN
+	#PRINT STR_SONG, ROW_PLAYING, LEFT_AT, DARK
+	#PRINT STR_BLANKS, ROW_PLAYING, LEFT_AT + 5, CYAN
+	#PRINT STR_DOT, ROW_KEYS, LEFT_AT, CYAN
+	#PRINT STR_NEXT, ROW_KEYS, LEFT_AT + 2, DARK
+	#PRINT STR_COMMA, ROW_KEYS, 12, CYAN
+	#PRINT STR_PREVIOUS, ROW_KEYS, 14, DARK
+	#PRINT STR_SPACE, ROW_KEYS, 25, CYAN
+	#PRINT STR_MENU, ROW_KEYS, 31, DARK
+	; The resident part writes three digits, a zero in front as a blank: below
+	; 100 songs that blank goes before the first column of the number.
+	LDA #<(SCREENRAM + ROW_PLAYING * 40 + LEFT_AT + 5)
+	STA SONG_AT
+	LDA #>(SCREENRAM + ROW_PLAYING * 40)
+	STA SONG_AT + 1
+	LDA HEADER + 14
+	BNE DR_256
 	LDA HEADER + 15
-	LDX HEADER + 14
-	BEQ +
-	#PRINT STR_256, 13, 18
-	JMP DR_MODEL
-+	LDY #0
-	STY DELTA			; set after the first digit shown
+	CMP #100
+	BCS DR_WIDE
+	DEC SONG_AT
+	#PRINT STR_OF, ROW_PLAYING, LEFT_AT + 8, DARK
+	LDY #0
+	BEQ DR_COUNT			; always
+DR_256	#PRINT STR_OF256, ROW_PLAYING, LEFT_AT + 9, DARK
+	JMP DR_CHIPS
+DR_WIDE	#PRINT STR_OF, ROW_PLAYING, LEFT_AT + 9, DARK
+	LDY #1
+DR_COUNT
+	LDA #0
+	STA DELTA			; set after the first digit shown
+	LDA HEADER + 15
 	LDX #100
 	JSR DIGIT
 	LDX #10
 	JSR DIGIT
 	ORA #$30
-	STA SCREENRAM + 13*40 + 18,Y
+	STA COUNT_AT,Y
 
-DR_MODEL
-	; What the tune was written for.
+DR_CHIPS
+	; What the tune was written for, as far as the file says.
 	LDA FLAGS
 	LSR
 	LSR
@@ -562,45 +672,59 @@ DR_MODEL
 	LSR
 	AND #3
 	STA WANTED
-	TAY
+	PLA
+	AND #3
+	STA DELTA
+	ORA WANTED
+	BEQ DR_SID
+	#PRINT STR_TUNE, ROW_TUNE, LEFT_AT, DARK
+	LDA #WHITE
+	STA INK
+	LDY WANTED
 	LDA MODEL_LO,Y
 	LDX MODEL_HI,Y
 	TAY
-	LDA #<(SCREENRAM + 16*40 + 11)
-	JSR DR_AT16
-	PLA
-	AND #3
-	TAY
+	LDA #VALUE_AT
+	JSR DR_TUNE
+	LDA #DARK
+	STA INK
+	LDX WANTED
+	LDA VIDEO_AT,X
+	PHA
+	LDY DELTA
 	LDA VIDEO_LO,Y
 	LDX VIDEO_HI,Y
 	TAY
-	LDA #<(SCREENRAM + 16*40 + 24)
-	JSR DR_AT16
-
-	; Notes: another SID model, the second and third SID.
+	PLA
+	JSR DR_TUNE
+DR_SID	#PRINT STR_SID, ROW_SID, LEFT_AT, DARK
+	#PRINT STR_FOUND_MODEL, ROW_SID, VALUE_AT, WHITE
 	LDA SID_MODEL			; 0 = 6581, 1 = 8580, 2 = unknown
 	EOR #1
 	CLC
 	ADC #1				; 0 -> 2, 1 -> 1, 2 -> 4
 	CMP WANTED			; wanted: 1 = 6581, 2 = 8580
 	BNE +
-	#PRINT STR_OTHERSID, ROW_NOTE, 1
-+	LDA SECOND
+	#PRINT STR_OTHERSID, ROW_NOTE, LEFT_AT, WHITE
++
+	; The second and third SID.
+	LDA SECOND
 	BEQ DR_DONE
-	#PRINT STR_SECOND, ROW_NOTE + 1, 1
+	#PRINT STR_SECOND, ROW_SECOND, LEFT_AT, DARK
+	#PRINT STR_ADDRESS, ROW_SECOND, VALUE_AT, WHITE
 	LDA SECOND
 	LDX #0
 	JSR DR_ADDRESS
 	LDA SECOND
 	CMP #$F0
 	BCC +
-	#PRINT STR_BUS, ROW_NOTE + 1, 18
+	#PRINT STR_BUS, ROW_SECOND, VALUE_AT + 6, WHITE
 	JMP DR_THIRD
 +	LDA SECOND_FOUND
 	BNE +
-	#PRINT STR_MISSING, ROW_NOTE + 1, 18
+	#PRINT STR_MISSING, ROW_SECOND, VALUE_AT + 6, WHITE
 	JMP DR_THIRD
-+	#PRINT STR_PLAYS, ROW_NOTE + 1, 18
++	#PRINT STR_PLAYS, ROW_SECOND, VALUE_AT + 6, DARK
 DR_THIRD
 	LDA HEADER + 5
 	CMP #4
@@ -609,21 +733,22 @@ DR_THIRD
 	JSR SIDADDRESS
 	STA WANTED
 	BEQ DR_DONE
-	#PRINT STR_THIRD, ROW_NOTE + 2, 1
+	#PRINT STR_THIRD, ROW_THIRD, LEFT_AT, DARK
+	#PRINT STR_ADDRESS, ROW_THIRD, VALUE_AT, WHITE
 	LDA WANTED
 	LDX #40
-DR_ADDRESS				; the two digits of A in line ROW_NOTE + 1 + X / 40
+DR_ADDRESS				; the two digits of A in row ROW_SECOND + X / 40
 	PHA
 	LSR
 	LSR
 	LSR
 	LSR
 	JSR HEX
-	STA SCREENRAM + (ROW_NOTE + 1) * 40 + 14,X
+	STA SCREENRAM + ROW_SECOND * 40 + VALUE_AT + 2,X
 	PLA
 	AND #15
 	JSR HEX
-	STA SCREENRAM + (ROW_NOTE + 1) * 40 + 15,X
+	STA SCREENRAM + ROW_SECOND * 40 + VALUE_AT + 3,X
 DR_DONE	RTS
 
 HEX	CMP #10
@@ -632,18 +757,21 @@ HEX	CMP #10
 +	ADC #$30
 	RTS
 
-; Text at X (high), Y (low) to column A of row 16.
-DR_AT16	STA $FD
-	LDA #>(SCREENRAM + 16*40 + 9)
+; Text at X (high), Y (low) to column A of the tune's row.
+DR_TUNE	CLC
+	ADC #<(SCREENRAM + ROW_TUNE * 40)
+	STA $FD
+	LDA #>(SCREENRAM + ROW_TUNE * 40)
 	STA $FE
 	STX DR_X + 1
 	STY DR_Y + 1
 DR_X	LDY #0
 DR_Y	LDX #0
 	JMP PRINTTEXT
-.if (>(SCREENRAM + 16*40 + 9)) != (>(SCREENRAM + 16*40 + 39))
-	.error "row 16 crosses a page"
-.endif
+.cerror (>(SCREENRAM + ROW_TUNE * 40)) != (>(SCREENRAM + ROW_TUNE * 40 + 39)), "the tune's row crosses a page"
+.cerror (>(SCREENRAM + ROW_PLAYING * 40)) != (>(SCREENRAM + ROW_PLAYING * 40 + 39)), "the song's row crosses a page"
+
+COUNT_AT = SCREENRAM + ROW_PLAYING * 40 + LEFT_AT + 11	; the number of songs
 
 ; One decimal digit of A, how many times X goes into it, at column Y unless it
 ; is a leading zero. Out: A = the rest.
@@ -661,14 +789,14 @@ DG_SUB	SBC #0
 	BPL ++
 +	PHA
 	TXA
-	STA SCREENRAM + 13*40 + 18,Y
+	STA COUNT_AT,Y
 	INY
 	LDA #$80
 	STA DELTA
 	PLA
 +	RTS
 
-; Screen-code text at X (low), Y (high) to ($FD), up to its 0.
+; Screen-code text at X (low), Y (high) to ($FD), up to its 0, in the colour INK.
 PRINTTEXT
 	STX $FB
 	STY $FC
@@ -678,6 +806,15 @@ PRINTTEXT
 	STA ($FD),Y
 	INY
 	BNE -
++	CLC
+	LDA $FE
+	ADC #>($D800 - SCREENRAM)
+	STA $FE
+	LDA INK
+-	DEY
+	BMI +
+	STA ($FD),Y
+	BPL -				; always
 +	RTS
 
 ; Windows-1252 to screen code. Uses X.
@@ -718,29 +855,40 @@ ACCENTS	.text "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPs"
 	.text "aaaaaaaceeeeiiiidnooooo/ouuuuypy"
 	.cerror * - ACCENTS != 64, "accent table"
 
-STR_HEAD	.null "EasySD SID player"
-STR_TITLE	.null "Title"
-STR_AUTHOR	.null "Author"
-STR_RELEASED	.null "Released"
-STR_SONG	.null "Song          of"
-STR_TIME	.null "Time        :"
-STR_TUNE	.null "Made for"
-STR_SID		.null "Your SID"
-STR_KEYS	.null ". next song    , previous song"
-STR_KEYS2	.null "SPACE back to the menu"
-STR_256		.null "256"
-STR_OTHERSID	.null "Made for the other SID model"
-STR_SECOND	.null "Second SID $D  0"
-STR_THIRD	.null "Third SID  $D  0"
+; The frame as the menu has it, from its picture: rows 0, 1, 23 and 24.
+FRAME_TOP	.binary "../../build/menu.bin", 2, 80
+FRAME_BOTTOM	.binary "../../build/menu.bin", 2 + 23*40, 80
+HEAD		.byte $A0, $40, $D3, $C9, $C4, $A0, $90, $8C, $81, $99, $85, $92, $40, $A0
+HEAD_LENGTH	= * - HEAD		; "SID player" reversed
+
+STR_TIME	.null "Time"
+STR_ZERO	.null "00:00"
+STR_SONG	.null "Song"
+STR_BLANKS	.null "   "
+STR_OF		.null "of"
+STR_OF256	.null "of 256"
+STR_DOT		.null "."
+STR_NEXT	.null "next"
+STR_COMMA	.null ","
+STR_PREVIOUS	.null "previous"
+STR_SPACE	.null "SPACE"
+STR_MENU	.null "menu"
+STR_TUNE	.null "Tune"
+STR_SID		.null "SID"
+STR_SECOND	.null "SID 2"
+STR_THIRD	.null "SID 3"
+STR_ADDRESS	.null "$D  0"
 STR_PLAYS	.null "plays"
 STR_MISSING	.null "not in this C64"
 STR_BUS		.null "used by EasySD"
-STR_NOROOM	.null "No free memory for the player. SPACE"
+STR_OTHERSID	.null "Made for the other SID model"
+STR_NOROOM	.null "No free memory for the player"
+VIDEO_AT	.byte VALUE_AT, VALUE_AT + 6, VALUE_AT + 6, VALUE_AT + 12
 MODEL_LO	.byte <STR_ANY, <STR_MODELS, <STR_8580, <STR_BOTH
 MODEL_HI	.byte >STR_ANY, >STR_MODELS, >STR_8580, >STR_BOTH
 VIDEO_LO	.byte <STR_ANY, <STR_PAL, <STR_NTSC, <STR_PALNTSC
 VIDEO_HI	.byte >STR_ANY, >STR_PAL, >STR_NTSC, >STR_PALNTSC
-STR_ANY		.null "?"
+STR_ANY		.null ""
 STR_BOTH	.null "6581, 8580"
 STR_PAL		.null "PAL"
 STR_NTSC	.null "NTSC"
@@ -769,6 +917,9 @@ ALLOWED		.byte 0, 0
 FLAGGED		.byte 0			; FINDROOM's second pass
 BASE		.byte 0
 DELTA		.byte 0
+INK		.byte 0
+SONG_AT		.word OFF_SCREEN	; one song: its number is not shown
+TIME_AT		.word SCREENRAM + ROW_PLAYING * 40 + 32
 WANTED		.byte 0
 EXITKEY_WORK	.fill 3, 0
 MEDIAPATH_BUF	.fill FILE_PATH_SHADOW_MAX + 1, 0

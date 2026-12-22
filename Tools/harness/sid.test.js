@@ -2,6 +2,7 @@
 // puts itself, songs, rates, banks, clock and keys. run.js sid adds the
 // firmware, the menu and the card.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Arm2Sid } from './c64.js';
 import { FRAME, SidMachine, psid, ss, testTune } from './sid.js';
@@ -52,7 +53,8 @@ test('the header\'s free range is kept to, or left when it is too small', () => 
 test('no room at all: a message, and a key back to the menu', () => {
   const m = new SidMachine(psid(testTune(0x0900, 0xf700), { load: 0x0900 }));
   m.run(3e6);
-  assert.match(m.text(19), /No free memory/);
+  assert.equal(m.text(11), '  No free memory for the player');
+  assert.equal(m.text(24, 3, 35), 'SPACE menu');
   const before = m.strobes.length;
   m.c.key = [7, 4];
   assert.ok(m.run(3e6, pc => pc === ss.PROT_CloseFile), 'no exit');
@@ -66,7 +68,7 @@ test('songs, keys and leaving', () => {
   const song = (n, inits) => {
     assert.equal(ram[0x900], n - 1, 'A at init');
     assert.equal(ram[0x901], inits, 'init calls');
-    assert.equal(m.text(13), ' Song      ' + String(n).padStart(3) + ' of 12');
+    assert.equal(m.text(11), '  Song ' + String(n).padStart(2) + ' of 12           Time 00:00');
   };
   let inits = ram[0x901];
   song(9, inits);
@@ -108,7 +110,7 @@ test('256 songs and the speed bits', () => {
   const latch = (song, options) => {
     const m = start(testTune(0x1000), { songs: 256, start: song, speed: 0x80000002, ...options });
     m.run(60000);
-    assert.equal(m.text(13), ' Song      ' + String(song).padStart(3) + ' of 256');
+    assert.equal(m.text(11, 3, 15), 'Song ' + String(song).padStart(3) + ' of 256');
     return m.c.cia1.latch[0] === 0x4025;
   };
   for (const [song, cia] of [[1, false], [2, true], [3, false], [32, true], [33, true], [34, true], [256, true]])
@@ -127,14 +129,14 @@ test('play calls per second and the clock', () => {
     ram.writeUInt16LE(0, 0x902);     // what the plugin left there
     m.run(10 * PAL);
     assert.ok(Math.abs(ram.readUInt16LE(0x902) - 10 * PAL / period) <= 1, 'play calls, flags ' + flags + ', speed ' + speed);
-    assert.equal(m.text(14), ' Time      00:10');
+    assert.equal(m.text(11), '  Time 00:10');
   }
 });
 
 test('the clock counts minutes', () => {
   const m = start(testTune(0x1000));
   m.run(62 * PAL + 50000);
-  assert.equal(m.text(14), ' Time      01:02');
+  assert.equal(m.text(11), '  Time 01:02');
 });
 
 test('$01 follows the address of init and play', () => {
@@ -147,16 +149,42 @@ test('$01 follows the address of init and play', () => {
   }
 });
 
+test('what the file does not say is left out', () => {
+  const m = songs => start(testTune(0x1000), { songs, flags: 0 });
+  assert.equal(m(1).text(16), '');
+  assert.equal(start(testTune(0x1000), { flags: 0x04 }).text(16), '  Tune   PAL');
+  assert.equal(start(testTune(0x1000), { flags: 0x3c }).text(16), '  Tune   6581, 8580  PAL, NTSC');
+  assert.equal(m(99).text(24, 3, 35), '. next   , previous   SPACE menu');
+  for (const songs of [2, 9, 10, 99]) assert.equal(m(songs).text(11, 3, 15).replace(/ +/g, ' '), 'Song 1 of ' + songs);
+  for (const songs of [100, 101, 255]) assert.equal(m(songs).text(11, 3, 15), 'Song   1 of ' + songs);
+});
+
+test('the frame is the menu\'s', () => {
+  const m = start(testTune(0x1000), { songs: 2 });
+  const menu = readFileSync(new URL('../../EasySD/build/menu.bin', import.meta.url)).subarray(2);
+  const row = n => m.c.ram.subarray(0x400 + n * 40, 0x428 + n * 40);
+  for (const [n, from] of [[0, 0], [9, 23], [13, 23], [23, 23]]) assert.deepEqual([...row(n)], [...menu.subarray(from * 40, from * 40 + 40)]);
+  for (let n = 1; n < 23; n++) if (n !== 9 && n !== 13) assert.ok(row(n)[0] === 0x5d && row(n)[39] === (n === 1 ? 0x6e : 0x5d), 'row ' + n);
+  assert.equal(String.fromCharCode(...[...m.c.ram.subarray(0x42b, 0x435)].map(b => b - 128 < 27 ? b - 32 : b - 128)), 'SID player');
+});
+
 test('the screen', () => {
   const m = start(testTune(0x1000), { title: 'A title of thirty-two letters ok', author: 'Björn Ågren (Zoë) [x_y]',
     released: '1987 Ocean', songs: 1, flags: 0x24, version: 3, second: 0x42 });
-  assert.equal(m.text(4), '   A title of thirty-two letters ok');
-  assert.equal(m.text(7), '   Bjorn Agren (Zoe) \x1bx' + String.fromCharCode(0x64) + 'y\x1d');
-  assert.equal(m.text(10), '   1987 Ocean');
-  assert.equal(m.text(16), ' Made for  8580         PAL');
-  assert.equal(m.text(19), ' Made for the other SID model');
-  assert.equal(m.text(20), ' Second SID $D420 not in this C64');
-  assert.equal(m.text(21), '');
+  const lines = ['A title of thirty-two letters ok', 'Bjorn Agren (Zoe) \x1bx' + String.fromCharCode(0x64) + 'y\x1d', '1987 Ocean'];
+  lines.forEach((line, i) => assert.equal(m.text(4 + i), '  ' + line));
+  m.run(30000);
+  assert.equal(m.text(11), '  Time 00:00');          // one song: no number, no keys to change it
+  assert.equal(m.text(24, 3, 35), 'SPACE menu');
+  assert.equal(m.text(16), '  Tune   8580  PAL');
+  assert.equal(m.text(17), '  SID    6581');
+  assert.equal(m.text(18), '  SID 2  $D420 not in this C64');
+  assert.equal(m.text(19), '');
+  assert.equal(m.text(21), '  Made for the other SID model');
+  // White: title and chips; cyan: what changes, and the keys; else dark grey.
+  for (const [row, col, colour] of [[4, 3, 1], [5, 3, 11], [6, 3, 11], [11, 3, 11], [11, 8, 3], [11, 12, 3], [16, 3, 11],
+    [16, 10, 1], [16, 16, 11], [17, 10, 1], [18, 10, 1], [24, 3, 3], [24, 9, 11], [23, 20, 1], [0, 28, 1], [0, 29, 0]])
+    assert.equal(m.colour(row, col), colour, 'colour at ' + row + ',' + col);
 });
 
 const dual = (second, machine, options = {}) => {
@@ -169,7 +197,7 @@ const at = second => '$D' + (second >> 4 & 15).toString(16).toUpperCase() + (sec
 test('a second SID of its own is found, silenced and gets its volume', () => {
   for (const [second, secondSid] of [[0x42, 0xd420], [0x50, 0xd500], [0x7e, 0xd7e0], [0xe0, 0xde00]]) {
     const m = dual(second, { secondSid });
-    assert.equal(m.text(20), ' Second SID ' + at(second) + ' plays');
+    assert.equal(m.text(18), '  SID 2  ' + at(second) + ' plays');
     const [{ regs, log }] = m.c.others;
     assert.equal(regs[0x18], 15, 'volume');
     regs.fill(0xaa);
@@ -181,12 +209,12 @@ test('a second SID of its own is found, silenced and gets its volume', () => {
 });
 
 test('no second SID: a mirror of the first, open bus, or the cartridge', () => {
-  assert.equal(dual(0x42).text(20), ' Second SID $D420 not in this C64');
-  assert.equal(dual(0xe0).text(20), ' Second SID $DE00 not in this C64');
-  assert.equal(dual(0xf0).text(20), ' Second SID $DF00 used by EasySD');
-  for (const second of [0, 0x40, 0x43, 0x80, 0xd0]) assert.equal(dual(second).text(20), '', 'address ' + second);
-  assert.equal(dual(0x42, {}, { version: 2 }).text(20), '');
-  assert.equal(dual(0x42, { secondSid: 0xd420 }, { version: 4, third: 0x44 }).text(21), ' Third SID  $D440');
+  assert.equal(dual(0x42).text(18), '  SID 2  $D420 not in this C64');
+  assert.equal(dual(0xe0).text(18), '  SID 2  $DE00 not in this C64');
+  assert.equal(dual(0xf0).text(18), '  SID 2  $DF00 used by EasySD');
+  for (const second of [0, 0x40, 0x43, 0x80, 0xd0]) assert.equal(dual(second).text(18), '', 'address ' + second);
+  assert.equal(dual(0x42, {}, { version: 2 }).text(18), '');
+  assert.equal(dual(0x42, { secondSid: 0xd420 }, { version: 4, third: 0x44 }).text(19), '  SID 3  $D440');
 });
 
 test('an ARM2SID puts its other channel at the address', () => {
@@ -197,7 +225,7 @@ test('an ARM2SID puts its other channel at the address', () => {
     const arm2 = new Arm2Sid(options), before = [...arm2.map];
     const m = dual(second, { arm2 });
     assert.ok(m.again, 'not set up');
-    assert.equal(m.text(20), ' Second SID ' + at(second) + ' plays');
+    assert.equal(m.text(18), '  SID 2  ' + at(second) + ' plays');
     before[slot] = 3 - before[0];
     assert.deepEqual(arm2.map, before, 'the other slots stay');
     assert.deepEqual([arm2.mode, arm2.mono, arm2.socket], [(options.mode ?? 0) & 4, options.mono ?? 0, options.socket ?? 0]);
@@ -207,15 +235,15 @@ test('an ARM2SID puts its other channel at the address', () => {
 
 test('an ARM2SID that has it there already, or cannot, is left alone', () => {
   let arm2 = new Arm2Sid({ map: [1, 2, 1, 2, 0, 0, 0, 0] });
-  assert.equal(dual(0x42, { arm2 }).text(20), ' Second SID $D420 plays');
+  assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 plays');
   assert.deepEqual(arm2.saves, []);
   // $D440 looks like $D400 to the chip.
   arm2 = new Arm2Sid();
-  assert.equal(dual(0x44, { arm2 }).text(20), ' Second SID $D440 not in this C64');
+  assert.equal(dual(0x44, { arm2 }).text(18), '  SID 2  $D440 not in this C64');
   assert.deepEqual(arm2.saves, []);
   // A5 not wired: tried once, then the tune plays on one.
   arm2 = new Arm2Sid({ a5: false });
-  assert.equal(dual(0x42, { arm2 }).text(20), ' Second SID $D420 not in this C64');
+  assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 not in this C64');
   assert.deepEqual(arm2.saves, [0xc0]);
   arm2 = new Arm2Sid();
   dual(0, { arm2 }, { flags: 4 });
@@ -230,8 +258,8 @@ test('an ARMSID is set to the model of the tune, and back on leaving', () => {
     const arm2 = new Arm2Sid({ map: [1, 2, 0, 0, 0, 0, 0, 0], models: before });
     const m = dual(0x42, { arm2 }, { flags });
     assert.deepEqual(arm2.models, during, 'flags ' + flags);
-    assert.equal(m.text(19), '');
-    if (during[0] !== '7' && during[0] !== before[0]) assert.equal(m.text(17), ' Your SID  ARMSID ' + { 6: 6581, 8: 8580 }[during[0]]);
+    assert.equal(m.text(21), '');
+    if (during[0] !== '7' && during[0] !== before[0]) assert.equal(m.text(17), '  SID    ARMSID ' + { 6: 6581, 8: 8580 }[during[0]]);
     tap(m, 5, 4);
     assert.deepEqual(arm2.models, during, 'a new song keeps it');
     m.c.key = [7, 4];

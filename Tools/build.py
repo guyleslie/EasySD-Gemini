@@ -788,19 +788,18 @@ def clean(ctx: Context) -> None:
     print("[CLEAN] Done.")
 
 
+def build_menu_frame(ctx: Context) -> None:
+    """PETMATE frame export -> raw binary, for .binary in the menu and SidPlayer."""
+    convert_petmate_asm(ctx.irq_root / "Menu" / "EasySD" / "petmate frame.asm", ctx.build_dir / "menu.bin")
+
+
 def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_prg_name: str, release_log: bool = False) -> None:
     ensure_dirs(ctx)
     prebuild_checks(ctx)
 
     tass = resolve_tool(ctx, ["64tass", "64tass.exe"])
 
-    # Convert PETMATE frame export -> raw binary for .binary include
-    petmate_asm = ctx.irq_root / "Menu" / "EasySD" / "petmate frame.asm"
-    petmate_bin = ctx.build_dir / "menu.bin"
-    if petmate_asm.exists():
-        convert_petmate_asm(petmate_asm, petmate_bin)
-    else:
-        print(f"WARNING: {petmate_asm} not found, skipping PETMATE conversion")
+    build_menu_frame(ctx)
 
     # Menu asm -> prg
     menu_src = ctx.irq_root / "Menu" / "EasySD" / "EasySDMenu.s"
@@ -880,6 +879,7 @@ def build_core(ctx: Context, *, build_arduino: bool, arduino_debug: int, menu_pr
 
 def build_plugins(ctx: Context, *, ensure_core_prereq: bool = True) -> None:
     ensure_dirs(ctx)
+    build_menu_frame(ctx)
     tass = resolve_tool(ctx, ["64tass", "64tass.exe"])
 
     print("==============================================================")

@@ -125,7 +125,7 @@ Each plugin is a standalone 6502 program loaded from `/PLUGINS/` on the SD card.
 | Plugin | Extension | Real HW status |
 |--------|-----------|----------------|
 | WavPlayer | `.WAV` | ✅ plays; on the ARM2SID (8580 emulation, Digifix 0%) the SID 8-BIT ARM2SID line, a table measured from a recording (`Tools/sidrec`), beats SID 4-BIT by ~5 dB SINAD (2026-12-17). Mahoney's 8580 table scrambles its levels. The player picks that line itself when it detects the ARMSID, also on hardware (2026-12-20) |
-| SidPlayer | `.SID` (PSID) | PC-tested only (2026-12-22) |
+| SidPlayer | `.SID` (PSID) | ✅ plays, also two-SID tunes on an ARM2SID (2026-12-22); the menu-style screen is PC-tested only |
 | KoalaDisplayer | Koala picture saved as `.PRG` | ✅ working (2026-12-16) |
 | CvdPlayer (CVD video player) | `.CVD` (CVD2) | ✅ plays at 15 fps (2026-12-16) |
 
@@ -172,7 +172,7 @@ PRGs need no plugin: the firmware launches them itself (`LoadAndLaunchOpenedFile
 | `EasySD/Loader/CartLibHi.s` | High-level C64 APIs (files, directories, launches, streams) |
 | `EasySD/Loader/CartLibStream.s` | Head of the include chain: the file plugins and the menu include |
 | `EasySD/Menu/EasySD/EasySDMenu.s` | Main menu program |
-| `EasySD/Menu/EasySD/petmate frame.asm` | PETMATE frame export (edit in PETMATE, re-export here) |
+| `EasySD/Menu/EasySD/petmate frame.asm` | PETMATE frame export (edit in PETMATE, re-export here); SidPlayer takes its frame from the same picture |
 | `EasySD/Menu/BootError/BootError.s` | Start-up error screen embedded in the firmware (no card, not FAT, missing/wrong EASYSD.PRG, read error) |
 | `Arduino/EasySD/EasySD.ino` | Arduino entry point |
 | `Arduino/EasySD/CartApi.cpp` | Command routing (register new commands here) |

@@ -998,14 +998,14 @@ function simulate(scenario, power, expectLoader = false) {
         board.run(1000);
         assert.ok(Math.abs(ram.readUInt16LE(0x902) - from - 50) <= 1, 'Play calls a second');
         assert.equal(ram[0x900], count - 1, 'Song number at init');
-        assert.match(screenText(ram, 13, 1, true), RegExp('^ Song +' + count + ' of 2 '));
+        assert.match(screenText(ram, 11, 1, true).slice(3), RegExp('^Song +' + count + ' of 2 '));
       };
       board.run(100);
       played(1);
-      assert.match(screenText(ram, 14, 1, true), /^ Time +00:01 /);
-      assert.match(screenText(ram, 4, 1, true), /^ {3}Harness /);
-      assert.match(screenText(ram, 17, 1, true), /^ Your SID +6581 /);
-      assert.equal(screenText(ram, 19, 1, true).trim(), 'Made for the other SID model');
+      assert.match(screenText(ram, 11, 1, true), / Time 00:01 /);
+      assert.match(screenText(ram, 4, 1, true).slice(3), /^Harness /);
+      assert.match(screenText(ram, 17, 1, true).slice(3), /^SID    6581 /);
+      assert.equal(screenText(ram, 21, 1, true).slice(3, 38).trim(), 'Made for the other SID model');
       tapKey(5, 4);
       board.run(200);
       played(2);
@@ -1045,7 +1045,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.deepEqual(arm2.models, ['6', '7'], 'Set to the model of the tune');
       const bad = dualData.findIndex((byte, i) => byte !== ram[0x1000 + i]);
       assert.equal(bad, -1, 'Dual SID tune RAM mismatch at $' + (0x1000 + bad).toString(16));
-      assert.equal(screenText(ram, 20, 1, true).trim(), 'Second SID $D420 plays');
+      assert.equal(screenText(ram, 18, 1, true).slice(3, 38).trim(), 'SID 2  $D420 plays');
       assert.equal(board.c64.others[0].regs[0x18], 15, 'Volume of the second SID');
       pass('ARM2SID set up for a second SID at $D420, tune exact, playing ' + ready + ' ms after RETURN');
       checkSelToMenu('SEL during DUAL.SID', files.findIndex(file => file.name === 'DUAL.SID'));

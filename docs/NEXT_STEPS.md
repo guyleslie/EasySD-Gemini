@@ -23,7 +23,7 @@ WAV and CVD files are now checked while the menu is up (2026-12-21, on the C64
 since 2026-12-22): a wrong format is named on the status line instead of playing as noise,
 and tags around the samples are skipped. `EASYSD_API_VERSION` was 5 then.
 
-**SID player, first version (2026-12-22, PC-tested only).** `SIDPLUGIN.PRG` plays
+**SID player, first version (2026-12-22, on the C64 since the same day).** `SIDPLUGIN.PRG` plays
 PSID tunes with their own play routine: title, author, release, elapsed time,
 song selection (`.` `,` `+` `-`), the SID found and the one the tune was made
 for. `EASYSD_API_VERSION` is 6: flash the Nano and copy the SD content together.
@@ -31,23 +31,20 @@ All 34 such tunes of a mixed sample of 55 load byte-exact and are called at the
 right rate on the C64 model; how they sound has to be judged on the board. Next,
 in this order:
 
-- the second SID on the board (below);
 - RSID and tunes that install their own interrupt (play address 0);
 - BASIC tunes, if worth it;
 - song lengths: not wanted (user, 2026-12-22), nor changing the SID model during
   a tune.
 
-**Tunes for two SIDs (2026-12-22, PC-tested only).** The plugin alone changed, the
+**Tunes for two SIDs (2026-12-22, on the C64 with an ARM2SID since the same day).** The plugin alone changed, the
 API version did not. `SecondSid.s` looks for a SID of its own at the address in
 the header and, failing that, gives an ARM2SID's other channel that address until
 the next power-up. The commands come from the maker's source
 ([sidapi.h, ARMSID_test.ino](https://github.com/nobomi/Arduino-ARMSID-configurator)),
-the wiring from the quick guide. The harness models the chip after the same source,
-so two things only the board can show: that a new map is in use 1.1 s after the
-save, and that OSC3 can be read on the second channel. Row 20 of the screen says
-`plays` or `not in this C64`. A tune for three SIDs gets its first two at most.
+the wiring from the quick guide. The harness models the chip after the same source.
+The `SID 2` row of the screen says `plays` or `not in this C64`. A tune for three SIDs gets its first two at most.
 
-**Loading and the SID model (2026-12-22, PC-tested only).** The resident part
+**Loading and the SID model (2026-12-22, on the C64 since the same day).** The resident part
 stores a chunk at a time instead of a byte: 40 cycles a byte instead of 68, and it
 watches for the cartridge to disappear instead of waiting 466 ms. 42 KB take 2.1 s
 from the start of the stream, 3.5 s before. An ARMSID is set to the tune's model
@@ -55,6 +52,14 @@ from the start of the stream, 3.5 s before. An ARMSID is set to the tune's model
 48461 (94%) are playable; 2416 are RSID, 543 BASIC, 101 load below `$0800`, 99 have
 no play address, and two playable ones leave no room for the player. 1000 random
 ones, 200 of them for two SIDs, load exactly and play on the C64 model.
+
+**The player's screen (2026-12-22, PC-tested only).** It has the menu's frame and
+colours now: the tune, what plays, the chips, and the keys on the last row. The
+frame comes from the menu's own picture (`build/menu.bin`). Shown only when it says
+something: the song number and the `.` `,` keys with more than one song, the `SID 2`
+row for a tune with a second SID, the tune's model and video standard if the file
+names them. The letters are the ROM's: the menu's set lies at `$3800`, where tunes
+load. The plugin alone changed.
 
 ### PC verification of API v2
 

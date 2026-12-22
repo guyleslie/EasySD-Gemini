@@ -136,7 +136,8 @@ R_SECOND_VOLUME = * - 2
 	LDA #$20
 	BNE ++
 +	LDY #1
-+	STA SONG_AT,X
++	STA OFF_SCREEN,X		; set by the plugin: the song number's place
+R_SONG_AT = * - 2
 	INX
 	CPX #3
 	BNE -
@@ -349,9 +350,11 @@ COUNT	INC DIGITS,X
 SHOWTIME
 	LDX #1
 -	LDA DIGITS,X
-	STA TIME_AT,X
+	STA SCREENRAM + ROW_PLAYING * 40,X	; set by the plugin: the column
+R_MINUTES_AT = * - 2
 	LDA DIGITS + 2,X
-	STA TIME_AT + 3,X
+	STA SCREENRAM + ROW_PLAYING * 40,X
+R_SECONDS_AT = * - 2
 	DEX
 	BPL -
 	RTS

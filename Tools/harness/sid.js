@@ -86,9 +86,8 @@ export class SidMachine {
     ram[ss.SID_MODEL] = 0;
     ram[ss.SID_ARMSID] = arm2 ? 0x80 : 0;
     ram.write((arm2 ? 'ARMSID ' : '') + '6581\0', ss.STR_FOUND_MODEL, 'latin1');  // DETECT_SID
-    ram.fill(0x20, 0x400, 0x7e8);  // INITSCREEN
     c.io[0x11] = 0x0b;
-    ram.set([0x78, 0x4c, ss.STREAMING & 255, ss.STREAMING >> 8], 0x200);
+    ram.set([0x78, 0x20, ss.INITSCREEN & 255, ss.INITSCREEN >> 8, 0x4c, ss.STREAMING & 255, ss.STREAMING >> 8], 0x200);
   }
 
   // Runs `cycles`, or until stop(pc) at an instruction start.
@@ -115,9 +114,12 @@ export class SidMachine {
     return false;
   }
 
+  colour(row, col) { return this.c.io[0x800 + row * 40 + col] & 15; }
+
   get base() { return this.c.ram[ss.M_JUMP + 2] << 8; }
 
-  text(row, col = 0, length = 40 - col) {
+  // A row between the sides of the frame, trailing blanks off.
+  text(row, col = 1, length = 39 - col) {
     return Array.from(this.c.ram.subarray(0x400 + row * 40 + col, 0x400 + row * 40 + col + length), b =>
       b >= 1 && b <= 26 ? String.fromCharCode(b + 96) : b === 0 ? '@' : String.fromCharCode(b)).join('').trimEnd();
   }
