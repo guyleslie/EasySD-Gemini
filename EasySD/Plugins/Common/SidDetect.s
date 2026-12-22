@@ -88,23 +88,16 @@ DA_CLEAR:
         STA $D41D
         STA $D41E
         STA $D41F
-        JSR ARMSID_WAIT
-        LDA #$44                ; "d"
-        STA $D41F
-        LDA #$49                ; "i"
-        STA $D41E
-        LDA #$53                ; "s"
-        STA $D41D
-        JSR ARMSID_WAIT
+        JSR ARMSID_OPEN
         LDA $D41B
         CMP #$4E                ; "n"
-        BNE DA_CLOSE
+        BNE ARMSID_CLOSE
         LDA $D41C
         CMP #$4F                ; "o"
-        BNE DA_CLOSE
+        BNE ARMSID_CLOSE
         LDA #$80
         STA SID_ARMSID
-DA_CLOSE:
+ARMSID_CLOSE:
         LDA #0                  ; the tester closes it with three writes
         STA $D41D
         STA $D41D
@@ -124,3 +117,13 @@ AW_LOOP:
         DEY
         BNE AW_LOOP
         RTS
+
+ARMSID_OPEN:
+        JSR ARMSID_WAIT
+        LDA #$44                ; "d"
+        STA $D41F
+        LDA #$49                ; "i"
+        STA $D41E
+        LDA #$53                ; "s"
+        STA $D41D
+        JMP ARMSID_WAIT

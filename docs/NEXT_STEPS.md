@@ -31,10 +31,30 @@ All 34 such tunes of a mixed sample of 55 load byte-exact and are called at the
 right rate on the C64 model; how they sound has to be judged on the board. Next,
 in this order:
 
-- song lengths: the file has none; a PC tool can take them from the HVSC list;
+- the second SID on the board (below);
 - RSID and tunes that install their own interrupt (play address 0);
 - BASIC tunes, if worth it;
-- switching an ARMSID between 6581 and 8580: its protocol is not known yet.
+- song lengths: not wanted (user, 2026-12-22), nor changing the SID model during
+  a tune.
+
+**Tunes for two SIDs (2026-12-22, PC-tested only).** The plugin alone changed, the
+API version did not. `SecondSid.s` looks for a SID of its own at the address in
+the header and, failing that, gives an ARM2SID's other channel that address until
+the next power-up. The commands come from the maker's source
+([sidapi.h, ARMSID_test.ino](https://github.com/nobomi/Arduino-ARMSID-configurator)),
+the wiring from the quick guide. The harness models the chip after the same source,
+so two things only the board can show: that a new map is in use 1.1 s after the
+save, and that OSC3 can be read on the second channel. Row 20 of the screen says
+`plays` or `not in this C64`. A tune for three SIDs gets its first two at most.
+
+**Loading and the SID model (2026-12-22, PC-tested only).** The resident part
+stores a chunk at a time instead of a byte: 40 cycles a byte instead of 68, and it
+watches for the cartridge to disappear instead of waiting 466 ms. 42 KB take 2.1 s
+from the start of the stream, 3.5 s before. An ARMSID is set to the tune's model
+(`SidModel.s`). The resident part is 4 pages now. Of the 51620 files of HVSC 83,
+48461 (94%) are playable; 2416 are RSID, 543 BASIC, 101 load below `$0800`, 99 have
+no play address, and two playable ones leave no room for the player. 1000 random
+ones, 200 of them for two SIDs, load exactly and play on the C64 model.
 
 ### PC verification of API v2
 

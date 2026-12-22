@@ -60,7 +60,7 @@ FAT16 or FAT32. Directory and media paths fit in 63 bytes including the leading 
 
 WAV files must be 8-bit mono PCM at about 11 kHz (10947 Hz is exact); `Tools/wavtoeasysd.py` converts other audio. The menu names a file it cannot play.
 
-SID files must be PSID tunes with their own play routine that load at `$0800` or above: most of the music taken from games and demos. RSID and BASIC tunes are refused for now. `.` or `+` plays the next song of the file, `,` or `-` the one before. A tune written for more than one SID plays on the one in the machine.
+SID files must be PSID tunes with their own play routine that load at `$0800` or above: most of the music taken from games and demos. RSID and BASIC tunes are refused for now. `.` or `+` plays the next song of the file, `,` or `-` the one before. A tune written for two SIDs looks for the second one at the address it needs and says whether it is there. An ARM2SID is set up for it by itself, if its wires allow the address (A5 for `$D420`, A8 for `$D500`, IO for `$DE00`); its own settings are back after the next power-up. An ARMSID or ARM2SID is also set to the model the tune was written for (6581 or 8580) while it plays, and set back when a key ends it; after SEL it keeps that model until the next tune or power-up.
 
 **Update the Nano firmware and EASYSD.PRG together.** They must come from the same release. An older menu or firmware produces the version error screen. This update leaves the cartridge EPROM unchanged.
 

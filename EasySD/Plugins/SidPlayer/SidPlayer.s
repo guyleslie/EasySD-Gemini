@@ -81,17 +81,35 @@ STREAMING
 	JSR DELAY12
 	JSR RECV_HEADER
 	JSR PARSE
+	JSR SECOND_SID
+	BCS AGAIN
+	JSR MATCH_MODELS
 	JSR DRAW
 	JSR FINDROOM
 	BCS NOROOM
 	JSR BUILD
 	JSR BLOCK_RESTORE
 	JSR PROT_EnableDisplay
+	SEC				; where the file's header would go
 	LDA LOAD
+	SBC DATAAT
 	STA $FB
 	LDA LOAD + 1
+	SBC #0
 	STA $FC
 	JMP MOVER
+
+; The file once more from its start: the firmware has left the stream.
+AGAIN	JSR PROT_StartTalking
+	LDA #0
+	STA ZP_IRQ_API_SEEK_LO
+	STA ZP_IRQ_API_SEEK_HI
+	TAX				; from the beginning
+	JSR PROT_SeekFile
+	BCS FAILED
+	JSR PROT_VideoStream
+	BCC STREAMING
+	BCS FAILED			; always
 
 ; The tune takes all the memory the resident part could use.
 NOROOM	#PRINT STR_NOROOM, ROW_NOTE, 1
@@ -329,6 +347,22 @@ IMG	.function label
 	JSR BANKFOR
 	STA IMG(RA.R_PLAY_BANK)
 
+	LDA SECOND_FOUND
+	BEQ +
+	LDA SECOND_AT
+	STA IMG(RA.R_SECOND)
+	ORA #$18
+	STA IMG(RA.R_SECOND_VOLUME)
+	LDA SECOND_AT + 1
+	STA IMG(RA.R_SECOND) + 1
+	STA IMG(RA.R_SECOND_VOLUME) + 1
+	STA IMG(RA.MODEL_HI) + 1
+	LDA SECOND_AT
+	STA IMG(RA.MODEL_LO) + 1
++	LDA MODEL_OLD
+	STA IMG(RA.MODELS)
+	LDA MODEL_OLD + 1
+	STA IMG(RA.MODELS) + 1
 	; Songs 1-256 as 0-255. A start song out of range is the first.
 	LDX HEADER + 15
 	DEX
@@ -473,6 +507,7 @@ INITSCREEN
 	LDA #$07
 	STA $D800 + ROW_NOTE * 40,X
 	STA $D800 + (ROW_NOTE + 1) * 40,X
+	STA $D800 + (ROW_NOTE + 2) * 40,X
 	DEX
 	BPL -
 	RTS
@@ -542,7 +577,7 @@ DR_MODEL
 	LDA #<(SCREENRAM + 16*40 + 24)
 	JSR DR_AT16
 
-	; Notes: another SID model, more SIDs than one.
+	; Notes: another SID model, the second and third SID.
 	LDA SID_MODEL			; 0 = 6581, 1 = 8580, 2 = unknown
 	EOR #1
 	CLC
@@ -550,13 +585,52 @@ DR_MODEL
 	CMP WANTED			; wanted: 1 = 6581, 2 = 8580
 	BNE +
 	#PRINT STR_OTHERSID, ROW_NOTE, 1
-+	LDA HEADER + 5
-	CMP #3
++	LDA SECOND
+	BEQ DR_DONE
+	#PRINT STR_SECOND, ROW_NOTE + 1, 1
+	LDA SECOND
+	LDX #0
+	JSR DR_ADDRESS
+	LDA SECOND
+	CMP #$F0
 	BCC +
-	LDA HEADER + $7A
-	BEQ +
-	#PRINT STR_MORESIDS, ROW_NOTE + 1, 1
-+	RTS
+	#PRINT STR_BUS, ROW_NOTE + 1, 18
+	JMP DR_THIRD
++	LDA SECOND_FOUND
+	BNE +
+	#PRINT STR_MISSING, ROW_NOTE + 1, 18
+	JMP DR_THIRD
++	#PRINT STR_PLAYS, ROW_NOTE + 1, 18
+DR_THIRD
+	LDA HEADER + 5
+	CMP #4
+	BCC DR_DONE
+	LDA HEADER + $7B
+	JSR SIDADDRESS
+	STA WANTED
+	BEQ DR_DONE
+	#PRINT STR_THIRD, ROW_NOTE + 2, 1
+	LDA WANTED
+	LDX #40
+DR_ADDRESS				; the two digits of A in line ROW_NOTE + 1 + X / 40
+	PHA
+	LSR
+	LSR
+	LSR
+	LSR
+	JSR HEX
+	STA SCREENRAM + (ROW_NOTE + 1) * 40 + 14,X
+	PLA
+	AND #15
+	JSR HEX
+	STA SCREENRAM + (ROW_NOTE + 1) * 40 + 15,X
+DR_DONE	RTS
+
+HEX	CMP #10
+	BCC +
+	ADC #6				; carry set: "A" is $41
++	ADC #$30
+	RTS
 
 ; Text at X (high), Y (low) to column A of row 16.
 DR_AT16	STA $FD
@@ -656,7 +730,11 @@ STR_KEYS	.null ". next song    , previous song"
 STR_KEYS2	.null "SPACE back to the menu"
 STR_256		.null "256"
 STR_OTHERSID	.null "Made for the other SID model"
-STR_MORESIDS	.null "Made for more than one SID"
+STR_SECOND	.null "Second SID $D  0"
+STR_THIRD	.null "Third SID  $D  0"
+STR_PLAYS	.null "plays"
+STR_MISSING	.null "not in this C64"
+STR_BUS		.null "used by EasySD"
 STR_NOROOM	.null "No free memory for the player. SPACE"
 MODEL_LO	.byte <STR_ANY, <STR_MODELS, <STR_8580, <STR_BOTH
 MODEL_HI	.byte >STR_ANY, >STR_MODELS, >STR_8580, >STR_BOTH
@@ -672,8 +750,11 @@ STR_MODELS	.null "6581"
 STR_8580	.null "8580"
 		.null "UNKNOWN"
 STR_ARMSID	.null "ARMSID "
+ARMSID_LENGTH	= * - STR_ARMSID - 1
 
 .include "../Common/SidDetect.s"
+.include "SecondSid.s"
+.include "SidModel.s"
 
 SID_MODEL	.byte 2
 SID_ARMSID	.byte 0

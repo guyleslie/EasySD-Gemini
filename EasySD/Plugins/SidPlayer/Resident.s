@@ -12,59 +12,80 @@
 ; tune does to the vectors matters.
 
 START
-	; What came behind the header first, then the stream.
-	LDX #0				; set by the plugin: where the data starts
+	; Chunk by chunk from HEADER to its place, first what came behind the
+	; file's header. $FB = where byte 0 of the chunk belongs.
+	LDY #0				; set by the plugin: where the data starts
 R_DATAAT = * - 1
-TAIL	STX $FD
-	LDA HEADER,X
-	JSR PUT
+CHUNK	JSR LEFT
+	STX COUNT_AT
+	LDA #$34			; RAM everywhere
+	STA $01
+-	LDA HEADER,Y
+	STA ($FB),Y
+	INY
+	CPY #0				; the bytes of this chunk
+COUNT_AT = * - 1
+	BNE -
+	LDA #$37
+	STA $01
+	CLC
+	LDA $FB
+	ADC #VIDEO_CHUNK
+	STA $FB
+	BCC +
+	INC $FC
++	CPY #VIDEO_CHUNK
+	BNE LOADED
+	JSR LEFT
 	BEQ LOADED
-	LDX $FD
-	INX
-	CPX #VIDEO_CHUNK
-	BNE TAIL
 MARKER	LDA CARTRIDGE_BANK_VALUE
 	CMP #VIDEO_READY
-	BEQ CHUNK
+	BEQ +
 	BIT MODULATION_ADDRESS		; the card is behind: ask again
 	JSR DELAY12
 	JMP MARKER
-CHUNK	BIT MODULATION_ADDRESS
++	BIT MODULATION_ADDRESS
 	JSR DELAY12
-	LDA #VIDEO_CHUNK
-	STA $FD
-BYTE	LDA CARTRIDGE_BANK_VALUE
-	BIT MODULATION_ADDRESS
-	JSR PUT
-	BEQ LOADED
-	DEC $FD
-	BNE BYTE
-	BEQ MARKER			; always
-
-; Store A at the next address of the tune, in RAM whatever lies over it.
-; Out: Z set after the last byte.
-PUT	LDX #$34			; RAM everywhere
-	STX $01
 	LDY #0
-	STA ($FB),Y
-	LDX #$37
-	STX $01
-	INC $FB
-	BNE +
-	INC $FC
-+	LDX $FB
-	CPX #0				; set by the plugin: the end address
+-	LDA CARTRIDGE_BANK_VALUE
+	BIT MODULATION_ADDRESS
+	STA HEADER,Y			; 16 cycles to the next read
+	INY
+	CPY #VIDEO_CHUNK
+	BNE -
+	LDY #0
+	BEQ CHUNK			; always
+
+; Out: X = the bytes from $FB to the end of the tune, a chunk at most; Z set
+; if there are none.
+LEFT	SEC
+	LDA #0				; set by the plugin: the end address
 R_END_LO = * - 1
-	BNE DELAY12
-	LDX $FC
-	CPX #0
+	SBC $FB
+	TAX
+	LDA #0
 R_END_HI = * - 1
+	SBC $FC
+	BNE +
+	CPX #VIDEO_CHUNK
+	BCC ++
++	LDX #VIDEO_CHUNK
++	TXA
 DELAY12	RTS
 
 LOADED
-	; The firmware hides the cartridge and listens again 300 ms after the
-	; last strobe. Until then the RAM at $8000 is behind the EPROM.
-	JSR WAIT
+	; The firmware hides the cartridge 300 ms after the last strobe. Until then
+	; the RAM at $8000 is behind the EPROM, which a write does not change.
+	DEC $01				; $36, no cartridge
+	LDA $8000
+	INC $01
+	TAX				; the tune's own byte there
+-	LDA $8000
+	EOR #$FF
+	STA $8000
+	CMP $8000
+	BNE -
+	STX $8000
 	LDA #1				; set by the plugin: 1 = PAL machine
 R_PAL = * - 1
 	STA $02A6
@@ -91,6 +112,8 @@ NEWSONG
 	BNE -
 	LDA #$0F
 	STA $D418
+	STA $D418			; set by the plugin: a second SID's
+R_SECOND_VOLUME = * - 2
 	LDX #6				; time 00:00, song number 000
 	LDA #$30
 -	STA DIGITS,X
@@ -242,6 +265,46 @@ LEAVE	LDA #$37
 	LDA #$7F
 	STA $DD0D
 	JSR SILENCE
+	; An ARMSID gets back the model it was set to.
+	LDX #1
+M_NEXT	STX LASTKEY
+	LDA MODELS,X
+	BEQ M_NONE
+	LDA MODEL_LO,X
+	STA $FB
+	LDA MODEL_HI,X
+	STA $FC
+	LDY #$1D
+	LDA #0				; close and open its configuration
+	STA ($FB),Y
+	LDY #6
+	JSR WAIT_Y
+	LDA #$44			; "dis", as ARMSID_OPEN
+	LDY #$1F
+	STA ($FB),Y
+	DEY
+	LDA #$49
+	STA ($FB),Y
+	DEY
+	LDA #$53
+	STA ($FB),Y
+	LDY #4
+	JSR WAIT_Y
+	LDX LASTKEY
+	LDA MODELS,X
+	LDY #$1F
+	STA ($FB),Y
+	DEY
+	LDA #$45
+	STA ($FB),Y
+	LDY #6
+	JSR WAIT_Y
+	LDA #0
+	LDY #$1D
+	STA ($FB),Y
+	LDX LASTKEY
+M_NONE	DEX
+	BPL M_NEXT
 -	LDA #$64			; as PROT_StartTalking
 	JSR PROT_Send
 	LDA #$46
@@ -258,6 +321,8 @@ LEAVE	LDA #$37
 SILENCE	LDA #0
 	LDX #$18
 -	STA $D400,X
+	STA $D400,X			; set by the plugin: a second SID
+R_SECOND = * - 2
 	DEX
 	BPL -
 	RTS
@@ -331,9 +396,9 @@ ROW	STA $DC00
 	AND COLUMNS
 	RTS
 
-; 466 ms on PAL.
-WAIT	LDX #0
-	LDY #0
+; 466 ms on PAL, or Y times 1.8 ms.
+WAIT	LDY #0
+WAIT_Y	LDX #0
 -	NOP
 	DEX
 	BNE -
@@ -352,6 +417,9 @@ SONG	.byte 0				; from 0
 LASTSONG .byte 0
 SPEED	.byte 0, 0, 0, 0
 RATES	.word 0, 0			; timer A: once a picture, CIA default
+MODELS	.byte 0, 0			; "6", "7", "8" to give back to an ARMSID, or 0
+MODEL_LO .byte 0, 0			; the first and the second SID
+MODEL_HI .byte $D4, 0
 ; Work:
 RATE	.word 0
 CIASPEED .byte 0

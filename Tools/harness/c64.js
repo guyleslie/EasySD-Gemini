@@ -108,6 +108,63 @@ class CIA {
   }
 }
 
+// An ARM2SID: two or three SIDs in one chip. `map` says which of them answers
+// in the slots $D400, $D420, $D500, $D520, $DE00, $DE20, $DF00, $DF20: 0 none,
+// 1 left, 2 right, 3 FM, 4 the third. Without the wire for A5, A8 or IO the
+// chip sees a 0 there. Commands as in the maker's tool (sidapi.h); a new map
+// counts from 0.9 s after it was saved.
+export class Arm2Sid {
+  constructor({ map = [1, 1, 1, 1, 0, 0, 0, 0], mode = 0, mono = 0, socket = 0, a5 = true, a8 = true, io = false, models = ['6', '6'] } = {}) {
+    Object.assign(this, { map: [...map], mode, mono, socket, a5, a8, io, answer: [0, 0], saves: [], commands: [], models: [...models], open: [false, false] });
+    this.next = { map: [...map], mode, mono, socket };
+    this.ready = Infinity;
+  }
+
+  channel(addr, cycle) {
+    if (cycle >= this.ready) {
+      Object.assign(this, this.next, { map: [...this.next.map] });
+      this.ready = Infinity;
+    }
+    if (addr >= 0xde00 && !this.io) return -1;
+    // Two sockets: the board selects the second one, wired to $D420 here.
+    const slot = this.socket ? (addr & 0x20 && this.a5 ? 4 : 0)
+      : (addr & 0x20 && this.a5 ? 1 : 0) | (addr & 0x100 && this.a8 ? 2 : 0) | (addr >= 0xde00 ? 4 : 0);
+    const sid = this.map[slot];  // the one at $D400 is the first, left or right
+    return sid === this.map[0] ? 0 : sid === 4 ? 2 : sid === 1 || sid === 2 ? 1 : -1;
+  }
+
+  // A write to a channel's $1D-$1F. Each channel has a model of its own, '7' is
+  // the chip's own choice, a 6581 here.
+  config(sid, reg, value, regs, cycle) {
+    if (reg === 0x1d) {
+      this.open[sid] = value === 0x53 && regs[0x1e] === 0x49 && regs[0x1f] === 0x44;
+      if (this.open[sid]) this.answer = [0x4e, 0x4f];
+    }
+    if (reg !== 0x1e || !this.open[sid]) return;
+    const text = String.fromCharCode(regs[0x1f], value);
+    if (/[678]E/.test(text)) this.models[sid] = text[0];
+    this.command(text, cycle);
+    const model = this.models[sid];
+    if (text === 'FI') this.answer = [(model === '7' ? '6' : model).charCodeAt(0), 0x35];
+    if (text === 'GI') this.answer = [model.charCodeAt(0), 0];
+  }
+
+  command(text, cycle) {
+    const { map, mode, mono, socket } = this, code = text.charCodeAt(0);
+    this.commands.push(text);
+    this.answer = { II: [2, 0x4c], MM: [mode, 0], XM: [mono, socket], LM: [map[0] | map[1] << 4, map[2] | map[3] << 4],
+      HM: [map[4] | map[5] << 4, map[6] | map[7] << 4] }[text] ?? this.answer;
+    if (text[1] === 'M' && text[0] >= '0' && text[0] <= '7') this.next.mode = code & 7;
+    if (text === 'SM' || text === 'RM') this.next.mono = Number(text === 'RM');
+    if (text === 'CM' || text === 'EM') this.next.socket = Number(text === 'EM');
+    if (text[1] === 'M' && code & 0x80) this.next.map[(code >> 4) & 7] = code & 15;
+    if (text[1] === 'E' && (code & 0xf0) === 0xc0) {
+      this.saves.push(code);
+      this.ready = cycle + 887000;
+    }
+  }
+}
+
 export class C64 {
   constructor(roms, io2, earlyIrq = false) {
     this.roms = roms;
@@ -135,6 +192,9 @@ export class C64 {
     // closed again by $00 at $D41D (nobomi.cz asid_t212.c).
     this.armsid = false;
     this.armsidOpen = false;
+    this.arm2 = null;       // an Arm2Sid: then it decodes the addresses
+    this.secondSid = 0;     // the address of a second, plain SID
+    this.others = [1, 2].map(() => ({ regs: new Uint8Array(32), start: null, log: [] }));
     this.portB = [];        // [cycle, value] for every CIA2 port B write
     this.onPicture = null;  // called with every text picture the VIC shows
     this.picture = null;
@@ -224,11 +284,18 @@ export class C64 {
     return (this.ram[1] | ~this.ram[0]) & 7;
   }
 
-  osc3() {
-    if (this.osc3Start === null || !(this.io[0x412] & 0x20)) return 0;
-    const cycles = Math.max(0, this.cycle - this.osc3Start - (this.sidModel === '8580' ? 1 : 0));
-    const frequency = this.io[0x40e] | (this.io[0x40f] << 8);
+  osc3(regs = this.io.subarray(0x400, 0x420), start = this.osc3Start) {
+    if (start === null || !(regs[0x12] & 0x20)) return 0;
+    const cycles = Math.max(0, this.cycle - start - (this.sidModel === '8580' ? 1 : 0));
+    const frequency = regs[0x0e] | (regs[0x0f] << 8);
     return Math.floor(cycles * frequency / 65536) & 255;
+  }
+
+  // The SID at an address: 0 the first, 1 and 2 the others, -1 none.
+  sidAt(addr) {
+    if (this.arm2) return this.arm2.channel(addr, this.cycle);
+    if (this.secondSid && (addr & 0xffe0) === this.secondSid) return 1;
+    return addr < 0xd800 ? 0 : -1;
   }
 
   read(addr) {
@@ -252,8 +319,16 @@ export class C64 {
         default: return this.io[addr & 63];
       }
     }
-    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1b) return 0x4e;
-    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1c) return 0x4f;
+    if (addr < 0xd800 || addr >= 0xde00) {
+      const sid = this.sidAt(addr);
+      if (sid > 0) {
+        const { regs, start } = this.others[sid - 1];
+        if (this.arm2?.open[sid] && ((addr & 31) === 0x1b || (addr & 31) === 0x1c)) return this.arm2.answer[(addr & 31) - 0x1b];
+        return (addr & 31) === 0x1b ? this.osc3(regs, start) : 0;
+      }
+    }
+    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1b) return this.arm2 ? this.arm2.answer[0] : 0x4e;
+    if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1c) return this.arm2 ? this.arm2.answer[1] : 0x4f;
     if (addr < 0xd800 && (addr & 31) === 0x1b) return this.osc3();
     if (addr >= 0xdc00 && addr < 0xde00) {
       const base = addr & 0xff00, reg = addr & 15, cia = base === 0xdc00 ? this.cia1 : this.cia2;
@@ -298,6 +373,17 @@ export class C64 {
       if (reg === 0x11 || reg === 0x12 || reg === 0x19 || reg === 0x1a) this.lines();
       return;
     }
+    if (addr < 0xd800 || addr >= 0xde00) {
+      const sid = this.sidAt(addr);
+      if (sid > 0) {
+        const other = this.others[sid - 1], reg = addr & 31;
+        if (reg === 0x12) other.start = value & 8 ? null : other.regs[0x12] & 8 ? this.cycle : other.start;
+        other.regs[reg] = value;
+        other.log.push([this.cycle, reg, value]);
+        this.arm2?.config(sid, reg, value, other.regs, this.cycle);
+        return;
+      }
+    }
     if (addr < 0xd800) {
       this.sid.push([this.cycle, addr & 31, value]);
       if ((addr & 31) === 0x12) this.osc3Start = value & 8 ? null
@@ -305,6 +391,9 @@ export class C64 {
       this.io[0x400 | (addr & 31)] = value;
       if ((addr & 31) === 0x1d) {
         this.armsidOpen = this.armsid && value === 0x53 && this.io[0x41e] === 0x49 && this.io[0x41f] === 0x44;
+      }
+      if ((addr & 31) >= 0x1d) {
+        this.arm2?.config(0, addr & 31, value, this.io.subarray(0x400, 0x420), this.cycle);
       }
       return;
     }

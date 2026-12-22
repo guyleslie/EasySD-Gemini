@@ -7,6 +7,7 @@ import { DECODE } from '@sfotty-pie/sfotty';
 import { Board, flashImage } from './board.js';
 import { StreamTiming, VideoTiming, cvdFile, CVD_RASTER, watchCvdDisplay } from './timing.js';
 import { Card, makeDisk } from './sd.js';
+import { Arm2Sid } from './c64.js';
 import { psid, testTune } from './sid.js';
 
 const { values: args } = parseArgs({ options: {
@@ -268,12 +269,16 @@ function simulate(scenario, power, expectLoader = false) {
   // $1000-$b4ff, over the player's own program and into the EPROM's window.
   const tuneData = testTune(0x1000, 0xa500);
   const tune = psid(tuneData, { songs: 2, title: 'Harness', flags: 0x24 });
+  // Other bytes behind the code, so that nothing left of TUNE.SID passes for it.
+  const dualData = tuneData.map((byte, i) => i < 64 ? byte : byte ^ 0x5a);
+  const dualTune = psid(dualData, { title: 'Two SIDs', version: 3, second: 0x42 });
   // Match mark_sd_system_items_hidden() in the Windows release bundle.
   const plugins = names => ({ name: 'PLUGINS', hidden: true, files: names.map(name =>
     ({ name, hidden: true, bytes: readFileSync(join(build, 'plugins', name.toLowerCase())) })) });
   if (media) {
     files = [
       plugins(['WAVPLUGIN.PRG', 'CVDPLUGIN.PRG', 'SIDPLUGIN.PRG']),
+      ...(scenario === 'sid' ? [{ name: 'DUAL.SID', bytes: dualTune }] : []),
       { name: 'SOUND.WAV', bytes: wav(sound, { tagged: true }) },
       { name: 'TUNE.SID', bytes: tune },
       { name: 'VIDEO.CVD', bytes: video },
@@ -974,7 +979,8 @@ function simulate(scenario, power, expectLoader = false) {
           assert.notEqual(pc, ts.FAILED, 'SID plugin could not open ' + media);
           if (pc === ts.STREAMING) finish = startStream('cvd-slow', tune);
           if (pc === 0x1000 && finish) {
-            assert.equal(board.stream.count, tune.length, 'File bytes read');
+            // Whole chunks: the firmware pads the last one.
+            assert.equal(board.stream.count, Math.ceil(tune.length / 200) * 200, 'File bytes read');
             timing = finish();
           }
         }
@@ -1015,6 +1021,34 @@ function simulate(scenario, power, expectLoader = false) {
       assert.ok(board.run(15000, () => board.resets === again && ram.readUInt16LE(0x902) > 20 && ram[0x900] === 0 &&
         !board.c64.exrom && at(0x1003)), 'SID did not play again');
       checkSelToMenu('SEL during ' + media, files.findIndex(file => file.name === media));
+
+      // Written for a second SID at $D420, on an ARM2SID that mirrors the first
+      // one there: the player sets it up and starts the stream again.
+      const arm2 = board.c64.arm2 = new Arm2Sid({ models: ['8', '7'] });
+      board.c64.armsid = true;
+      cursorTo(files.findIndex(file => file.name === 'DUAL.SID'));
+      const launched = board.ms, dual = board.resets + 1;
+      let restarts = 0;
+      cpu.onFetch = pc => {
+        if (board.resets === dual) {
+          assert.notEqual(pc, ts.FAILED, 'SID plugin could not start the stream again');
+          if (pc === ts.AGAIN) restarts++;
+        }
+        if (fetch) fetch(pc);
+      };
+      key(13);
+      assert.ok(board.run(15000, () => board.resets === dual && !board.c64.exrom && at(0x1003)), 'Dual SID tune did not play');
+      cpu.onFetch = fetch;
+      const ready = Math.round(board.ms - launched);
+      assert.equal(restarts, 1);
+      assert.deepEqual(arm2.saves, [0xc0]);
+      assert.deepEqual(arm2.models, ['6', '7'], 'Set to the model of the tune');
+      const bad = dualData.findIndex((byte, i) => byte !== ram[0x1000 + i]);
+      assert.equal(bad, -1, 'Dual SID tune RAM mismatch at $' + (0x1000 + bad).toString(16));
+      assert.equal(screenText(ram, 20, 1, true).trim(), 'Second SID $D420 plays');
+      assert.equal(board.c64.others[0].regs[0x18], 15, 'Volume of the second SID');
+      pass('ARM2SID set up for a second SID at $D420, tune exact, playing ' + ready + ' ms after RETURN');
+      checkSelToMenu('SEL during DUAL.SID', files.findIndex(file => file.name === 'DUAL.SID'));
       return board.nmi;
     }
     if (scenario === 'menu-reset' || scenario === 'menu-sel') {
