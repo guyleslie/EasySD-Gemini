@@ -191,6 +191,10 @@ R_INIT = * - 2
 	JSR SETRATE
 +	LDA #$11			; run, whatever init did to it
 	STA $DC0E
+	LDA #$7F			; no interrupt init turned on: play may CLI
+	STA $DC0D
+	LDA #0
+	STA $D01A
 	LDA $DC0D
 
 	; The clock, on CIA2: timer A at 25 Hz, timer B counts it, 25 to a second.
@@ -228,9 +232,7 @@ NOTYET
 	CMP LASTTICK
 	BEQ PLAYLOOP
 	; 25 times a second: the clock and the keys.
-	PHP
 	STA LASTTICK
-	PLP
 	BCC +				; the counter went on down
 	LDX #3				; round again: a second
 	JSR COUNT

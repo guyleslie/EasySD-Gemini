@@ -55,15 +55,9 @@ GREY		= 12
 
 ; PRINT text, row, column, colour
 PRINT	.macro
-	LDA #\4
-	STA INK
-	LDX #<(SCREENRAM + (\2) * 40 + \3)
-	LDY #>(SCREENRAM + (\2) * 40 + \3)
-	STX $FD
-	STY $FE
-	LDX #<\1
-	LDY #>\1
-	JSR PRINTTEXT
+	JSR PRINTINLINE
+	.word SCREENRAM + (\2) * 40 + \3, \1
+	.byte \4
 	.endm
 
 	*=$080E
@@ -129,8 +123,7 @@ AGAIN	JSR PROT_StartTalking
 	BCS FAILED			; always
 
 ; The tune takes all the memory the resident part could use.
-NOROOM
-	JSR PROT_EnableDisplay
+NOROOM	JSR PROT_EnableDisplay
 	#EXITKEY_INIT EXITKEY_WORK
 	LDX #25				; let the firmware leave the stream
 	JSR WAITFRAMES
@@ -172,7 +165,6 @@ DELAY12	RTS
 ; line 255 tells. MACHINE = 0 (PAL) or 1 (NTSC).
 DETECT_MACHINE
 	JSR PROT_WaitBorder
-	LDX #0
 -	LDA VIC_CONTROL_1
 	BPL +
 	LDA $D012
@@ -208,7 +200,7 @@ BLOCK_RESTORE
 	RTS
 NMIDONE	RTI
 
-; LOAD, DATAAT, END, INIT, and the header's words in our byte order.
+; LOAD, DATAAT, END, INIT, FLAGS and SONG from the header, in our byte order.
 PARSE	LDA HEADER + 7
 	STA DATAAT
 	LDA HEADER + 9
@@ -256,6 +248,15 @@ PARSE	LDA HEADER + 7
 	LDY HEADER + $76
 +	STX FLAGS
 	STY FLAGS + 1
+	LDY HEADER + 17			; a start song out of range is the first
+	DEY
+	TYA
+	CMP HEADER + 15
+	BCC +
+	LDX HEADER + 15			; 0: 256 songs
+	BEQ +
+	LDA #0
++	STA SONG
 	RTS
 
 ; BASE = the first of RESIDENT_PAGES pages below $8000 or at $C000 (visible
@@ -387,19 +388,11 @@ IMG	.function label
 	STA IMG(RA.MODELS)
 	LDA MODEL_OLD + 1
 	STA IMG(RA.MODELS) + 1
-	; Songs 1-256 as 0-255. A start song out of range is the first.
-	LDX HEADER + 15
+	LDX HEADER + 15			; songs 1-256 as 0-255
 	DEX
 	STX IMG(RA.LASTSONG)
-	LDY HEADER + 17
-	DEY
-	TYA
-	CMP HEADER + 15
-	BCC +
-	LDX HEADER + 15			; 0: 256 songs
-	BEQ +
-	LDA #0
-+	STA IMG(RA.SONG)
+	LDA SONG
+	STA IMG(RA.SONG)
 	LDX #3
 -	LDA HEADER + 18,X
 	STA IMG(RA.SPEED),X
@@ -590,18 +583,17 @@ SIDE	LDA #$5D
 	STA $FC
 	RTS
 
-DRAW	LDY #31
--	LDA HEADER + $16,Y		; cut at 32 characters or the first 0,
-	JSR ASCII			; the rest was cleared
-	STA SCREENRAM + ROW_TITLE * 40 + LEFT_AT,Y
-	LDA HEADER + $36,Y
-	JSR ASCII
-	STA SCREENRAM + ROW_AUTHOR * 40 + LEFT_AT,Y
-	LDA HEADER + $56,Y
-	JSR ASCII
-	STA SCREENRAM + ROW_RELEASED * 40 + LEFT_AT,Y
-	DEY
-	BPL -
+DRAW	LDA #>(SCREENRAM + ROW_TITLE * 40)
+	STA $FE
+	LDA #<(SCREENRAM + ROW_TITLE * 40 + LEFT_AT)
+	LDX #$16
+	JSR FIELD
+	LDA #<(SCREENRAM + ROW_AUTHOR * 40 + LEFT_AT)
+	LDX #$36
+	JSR FIELD
+	LDA #<(SCREENRAM + ROW_RELEASED * 40 + LEFT_AT)
+	LDX #$56
+	JSR FIELD
 
 	LDA BASE
 	BNE +
@@ -625,7 +617,10 @@ DR_SONGS
 	#PRINT STR_TIME, ROW_PLAYING, 27, DARK
 	#PRINT STR_ZERO, ROW_PLAYING, 32, CYAN
 	#PRINT STR_SONG, ROW_PLAYING, LEFT_AT, DARK
-	#PRINT STR_BLANKS, ROW_PLAYING, LEFT_AT + 5, CYAN
+	LDA #CYAN
+	STA $D800 + ROW_PLAYING * 40 + LEFT_AT + 5
+	STA $D800 + ROW_PLAYING * 40 + LEFT_AT + 6
+	STA $D800 + ROW_PLAYING * 40 + LEFT_AT + 7
 	#PRINT STR_DOT, ROW_KEYS, LEFT_AT, CYAN
 	#PRINT STR_NEXT, ROW_KEYS, LEFT_AT + 2, DARK
 	#PRINT STR_COMMA, ROW_KEYS, 12, CYAN
@@ -645,22 +640,36 @@ DR_SONGS
 	BCS DR_WIDE
 	DEC SONG_AT
 	#PRINT STR_OF, ROW_PLAYING, LEFT_AT + 8, DARK
-	LDY #0
-	BEQ DR_COUNT			; always
+	LDA #COUNT_AT
+	BNE DR_COUNT			; always
 DR_256	#PRINT STR_OF256, ROW_PLAYING, LEFT_AT + 9, DARK
-	JMP DR_CHIPS
+	JMP DR_SONG
 DR_WIDE	#PRINT STR_OF, ROW_PLAYING, LEFT_AT + 9, DARK
-	LDY #1
+	LDA #COUNT_AT + 1
 DR_COUNT
-	LDA #0
-	STA DELTA			; set after the first digit shown
+	STA $FD
+	LDA #>(SCREENRAM + ROW_PLAYING * 40)
+	STA $FE
 	LDA HEADER + 15
-	LDX #100
-	JSR DIGIT
-	LDX #10
-	JSR DIGIT
-	ORA #$30
-	STA COUNT_AT,Y
+	LDY #0
+	JSR NUMBER
+	; The first song, right-aligned in three columns as the resident part has it.
+DR_SONG	LDX SONG
+	INX
+	BEQ DR_CHIPS			; 256: leave that to the resident part
+	LDA SONG_AT
+	STA $FD
+	LDA SONG_AT + 1
+	STA $FE
+	TXA
+	LDY #0
+	CPX #100
+	BCS +
+	INY
+	CPX #10
+	BCS +
+	INY
++	JSR NUMBER
 
 DR_CHIPS
 	; What the tune was written for, as far as the file says.
@@ -768,10 +777,22 @@ DR_TUNE	CLC
 DR_X	LDY #0
 DR_Y	LDX #0
 	JMP PRINTTEXT
+.cerror (>(SCREENRAM + ROW_TITLE * 40)) != (>(SCREENRAM + ROW_RELEASED * 40 + LEFT_AT)), "the header's texts start on two pages"
 .cerror (>(SCREENRAM + ROW_TUNE * 40)) != (>(SCREENRAM + ROW_TUNE * 40 + 39)), "the tune's row crosses a page"
 .cerror (>(SCREENRAM + ROW_PLAYING * 40)) != (>(SCREENRAM + ROW_PLAYING * 40 + 39)), "the song's row crosses a page"
 
-COUNT_AT = SCREENRAM + ROW_PLAYING * 40 + LEFT_AT + 11	; the number of songs
+COUNT_AT = <(SCREENRAM + ROW_PLAYING * 40 + LEFT_AT + 11)	; the number of songs
+
+; A in decimal at column Y of ($FD).
+NUMBER	LDX #0
+	STX DELTA			; set after the first digit shown
+	LDX #100
+	JSR DIGIT
+	LDX #10
+	JSR DIGIT
+	ORA #$30
+	STA ($FD),Y
+	RTS
 
 ; One decimal digit of A, how many times X goes into it, at column Y unless it
 ; is a leading zero. Out: A = the rest.
@@ -789,12 +810,45 @@ DG_SUB	SBC #0
 	BPL ++
 +	PHA
 	TXA
-	STA COUNT_AT,Y
+	STA ($FD),Y
 	INY
 	LDA #$80
 	STA DELTA
 	PLA
 +	RTS
+
+; The text of a PRINT: its five bytes of parameters follow the JSR.
+PRINTINLINE
+	PLA
+	STA $FB
+	PLA
+	STA $FC
+	LDY #1
+	LDA ($FB),Y
+	STA $FD
+	INY
+	LDA ($FB),Y
+	STA $FE
+	INY
+	LDA ($FB),Y
+	TAX
+	INY
+	LDA ($FB),Y
+	PHA
+	INY
+	LDA ($FB),Y
+	STA INK
+	CLC
+	LDA $FB
+	ADC #6
+	STA PI_BACK + 1
+	LDA $FC
+	ADC #0
+	STA PI_BACK + 2
+	PLA
+	TAY
+	JSR PRINTTEXT
+PI_BACK	JMP $FFFF
 
 ; Screen-code text at X (low), Y (high) to ($FD), up to its 0, in the colour INK.
 PRINTTEXT
@@ -815,6 +869,20 @@ PRINTTEXT
 	BMI +
 	STA ($FD),Y
 	BPL -				; always
++	RTS
+
+; The header's text at offset X to the place A on page $FE: 32 characters, or up
+; to the first 0.
+FIELD	STA $FD
+	STX FI_AT + 1
+	LDY #0
+FI_AT	LDA HEADER,Y
+	BEQ +
+	JSR ASCII
+	STA ($FD),Y
+	INY
+	CPY #32
+	BNE FI_AT
 +	RTS
 
 ; Windows-1252 to screen code. Uses X.
@@ -864,7 +932,6 @@ HEAD_LENGTH	= * - HEAD		; "SID player" reversed
 STR_TIME	.null "Time"
 STR_ZERO	.null "00:00"
 STR_SONG	.null "Song"
-STR_BLANKS	.null "   "
 STR_OF		.null "of"
 STR_OF256	.null "of 256"
 STR_DOT		.null "."
@@ -918,6 +985,7 @@ FLAGGED		.byte 0			; FINDROOM's second pass
 BASE		.byte 0
 DELTA		.byte 0
 INK		.byte 0
+SONG		.byte 0			; the first to play, from 0
 SONG_AT		.word OFF_SCREEN	; one song: its number is not shown
 TIME_AT		.word SCREENRAM + ROW_PLAYING * 40 + 32
 WANTED		.byte 0

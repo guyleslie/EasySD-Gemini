@@ -159,6 +159,38 @@ test('what the file does not say is left out', () => {
   for (const songs of [100, 101, 255]) assert.equal(m(songs).text(11, 3, 15), 'Song   1 of ' + songs);
 });
 
+test('the first song is on the screen while the tune still loads', () => {
+  for (const [songs, first, shown] of [[2, 2, 'Song  2 of 2'], [19, 12, 'Song 12 of 19'], [120, 7, 'Song   7 of 120'],
+    [200, 134, 'Song 134 of 200'], [5, 9, 'Song  1 of 5'], [256, 3, 'Song   3 of 256']]) {
+    const m = new SidMachine(psid(testTune(0x1000, 3000), { songs, start: first }));
+    assert.ok(m.run(8e6, pc => pc === ss.MOVER));
+    assert.equal(m.text(11, 3, 15), shown);
+    assert.equal(m.colour(11, 9), 3);
+    assert.ok(m.run(8e6, pc => pc === 0x1000 && !m.c.exrom));
+    assert.equal(m.text(11, 3, 15), shown, 'another place once it plays');
+  }
+});
+
+test('a text ends at its first 0', () => {
+  const m = start(testTune(0x1000), { title: 'Short\0rubbish behind', author: '\0x' });
+  assert.equal(m.text(4), '  Short');
+  assert.equal(m.text(5), '');
+});
+
+test('init may turn interrupts on, and play allow them', () => {
+  // At $E000 the vectors are the tune's own RAM: nothing that could take one.
+  const data = testTune(0xe000, 400), at = 0x100;
+  data.set([0x4c, at, 0xe1], 0);
+  data.set([0xa9, 0x81, 0x8d, 0x0d, 0xdc, 0x8d, 0x1a, 0xd0, 0x4c, 6, 0xe0], at);
+  data.set([0x58, 0xea, 0xea, 0xee, 2, 9, 0x60], 3 + 0x10d);
+  data.set([0x4c, 0x10, 0xe1], 3);
+  const m = start(data, { load: 0xe000 });
+  m.run(50000);
+  m.c.ram.writeUInt16LE(0, 0x902);
+  m.run(100 * FRAME);
+  assert.ok(Math.abs(m.c.ram[0x902] - 100) <= 1, 'play calls ' + m.c.ram[0x902]);
+});
+
 test('the frame is the menu\'s', () => {
   const m = start(testTune(0x1000), { songs: 2 });
   const menu = readFileSync(new URL('../../EasySD/build/menu.bin', import.meta.url)).subarray(2);

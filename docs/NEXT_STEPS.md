@@ -61,6 +61,12 @@ row for a tune with a second SID, the tune's model and video standard if the fil
 names them. The letters are the ROM's: the menu's set lies at `$3800`, where tunes
 load. The plugin alone changed.
 
+**Review of the player (2026-12-22, PC-tested only).** An interrupt that a tune's
+init turned on stayed on: a play routine with `CLI` then ran into it, and a tune at
+`$E000` hung. The resident part turns CIA1's and the VIC's off after init now. The
+first song's number is on the screen while the tune still loads, and a header text
+ends at its first 0. `PRINT` keeps its parameters inline.
+
 ### PC verification of API v2
 
 The [PC harness](../Tools/harness/README.md) runs 33 scenarios on both firmware
