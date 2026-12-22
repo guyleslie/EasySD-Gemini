@@ -58,7 +58,7 @@ SD:/
 
 FAT16 or FAT32. Directory and media paths fit in 63 bytes including the leading slash. The menu displays the first 31 bytes of each name and selects the full entry by its FAT index.
 
-WAV files must be 8-bit mono PCM at about 11 kHz (10947 Hz is exact); `Tools/wavtoeasysd.py` converts other audio. The menu names a file it cannot play.
+WAV files must be 8-bit mono PCM at about 11 kHz (10947 Hz is exact); `Tools/wavtoeasysd.py` converts other audio. The menu names a file it cannot play. The player shows the SID it found and starts on the output mode that suits it. On an ARMSID or ARM2SID the `SID 8-bit, ARM2SID` mode sets the chip to 8580 and Digifix 0% while it plays, and back when a key or the end of the file stops it; after SEL the chip keeps them until the next power-up. Nothing is saved in the chip.
 
 SID files must be PSID tunes with their own play routine that load at `$0800` or above: most of the music taken from games and demos. RSID and BASIC tunes are refused for now. `.` or `+` plays the next song of the file, `,` or `-` the one before. A tune written for two SIDs looks for the second one at the address it needs and says whether it is there. An ARM2SID is set up for it by itself, if its wires allow the address (A5 for `$D420`, A8 for `$D500`, IO for `$DE00`); its own settings are back after the next power-up. An ARMSID or ARM2SID is also set to the model the tune was written for (6581 or 8580) while it plays, and set back when a key ends it; after SEL it keeps that model until the next tune or power-up.
 

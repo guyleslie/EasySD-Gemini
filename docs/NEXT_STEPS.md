@@ -67,6 +67,19 @@ init turned on stayed on: a play routine with `CLI` then ran into it, and a tune
 first song's number is on the screen while the tune still loads, and a header text
 ends at its first 0. `PRINT` keeps its parameters inline.
 
+**WAV player: ARMSID setup and new selector (2026-12-22, PC-tested only).** The
+ARM2SID line now sets the chip up as its table was measured (`ArmsidWav.s`): 8580
+emulation and Digifix 0% by software. A key or the end of the file sets both back, SEL
+does not, and nothing is saved in the chip. The selector starts on that line on every
+ARMSID, also one a SID tune left on 6581. The Digifix commands come from the maker's
+`ARMSID_test.ino` and have never run on a real chip; one that does not answer them as
+that tool expects is left alone. The mode selector has the menu's frame and colours. The
+screen and chip routines both players use are in `EasySD/Plugins/Common/` (`Screen.s`,
+`ArmsidSet.s`). The playback IRQ and the API version did not change.
+
+To check on the board: with the ARM2SID set to 6581, `FOREVER SID.WAV` must sound as
+clean as on 8580, and the SID player must name 6581 again after SPACE.
+
 ### PC verification of API v2
 
 The [PC harness](../Tools/harness/README.md) runs 33 scenarios on both firmware
@@ -512,9 +525,9 @@ the 256 input codes to 88 distinct register values.
 - `DETECT_ARMSID` asks the chip through its configuration interface, as
   the maker's tester (nobomi.cz `asid_t212.c`) and SIDDetector-II do:
   "dis" in PETSCII to `$D41F`/`$D41E`/`$D41D`, the chip answers "no" at
-  `$D41B`/`$D41C`, `$00` to `$D41D` closes it. On an ARMSID set to 8580 the
-  selector starts on SID 8-BIT ARM2SID, on one set otherwise on SID 4-BIT
-  (nothing measured for it), and shows `DETECTED SID: ARMSID 8580`. Only
+  `$D41B`/`$D41C`, `$00` to `$D41D` closes it. On an ARMSID the selector
+  starts on the ARM2SID line and shows `ARMSID` with the model; until
+  2026-12-22 it started on SID 4-BIT if the chip was not set to 8580. Only
   the ARM2SID's 8580 emulation was measured; the maker says the ARMSID's
   SID emulation is the same.
 - The selector: SID 8-BIT 6581, SID 8-BIT 8580, SID 8-BIT ARM2SID,
@@ -529,10 +542,12 @@ detected 8580, the five selector lines, the SID setup and all 68,536
 `$D418` values at 90-cycle intervals across a 16-bit rollover, with 511
 extra SPI wait bytes before each SD read. `return-dir` checks 500 values
 from the 6581 table, 100 from the 8580 table picked by hand on a 6581, and
-100 from the ARM2SID table on an ARMSID set to 8580, left with RETURN.
+100 from the ARM2SID table on an ARM2SID set to 6581 with Digifix by its pin,
+left with RETURN, after which the chip must have its settings back.
 `path-limits` plays SID 4-BIT; `wav-digimax` reaches DIGIMAX with UP.
 `wav.test.js` runs the IRQ alone for every SID mode's table, the sample
-count, the mute and the exit keys.
+count, the mute and the exit keys, and the ARMSID setup for every model and
+Digifix setting, and on a chip without Digifix.
 
 Hardware (2026-12-20, reported by the user): the ARM2SID is detected. As
 expected from the PC tests, the selector shows

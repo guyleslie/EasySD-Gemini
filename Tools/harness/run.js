@@ -403,21 +403,27 @@ function simulate(scenario, power, expectLoader = false) {
     return screen.split('\n').find(line => line.includes('ERROR 0')).trim();
   }
   // The WAV player's SID 8-bit mode: the model it detected, shown under the
-  // mode selector with the cursor on that model's line (6581 row 3, 8580 row
-  // 5; on an ARMSID set to 8580 the ARM2SID line, row 7), and the lookup
-  // table of the line played.
-  const MODE_LINES = [[3, 'SID 8-BIT 6581'], [5, 'SID 8-BIT 8580'], [7, 'SID 8-BIT ARM2SID'],
-    [9, 'SID 4-BIT'], [11, 'DIGIMAX']];
+  // mode selector with the bar on that model's line, on an ARMSID on the
+  // ARM2SID line, and the lookup table of the line played.
+  const MODE_LINES = [[5, 'SID 8-bit, 6581'], [7, 'SID 8-bit, 8580'], [9, 'SID 8-bit, ARM2SID'],
+    [11, 'SID 4-bit'], [13, 'DigiMAX']];
+  const modeText = row => screenText(ram, row, 1, true).slice(4, 37).trim();
+  function barOn(row, ms = 100) {
+    board.run(ms);
+    for (const [other, line] of MODE_LINES) {
+      const cells = ram.subarray(0x400 + other * 40 + 3, 0x400 + other * 40 + 37);
+      assert.equal(modeText(other), line, 'Mode selector line ' + other);
+      assert.ok(cells.every(c => c >> 7 === Number(other === row)), 'Bar on line ' + other);
+      const colours = board.c64.io.subarray(0x800 + other * 40 + 3, 0x800 + other * 40 + 37);
+      assert.ok(colours.every(c => (c & 15) === (other === row ? 1 : 11)), 'Colour of line ' + other);
+    }
+  }
   function sid8(ws, model, played = model, armsid = false) {
-    board.run(50);              // the selector draws its lines
+    barOn(armsid ? 9 : model === '8580' ? 7 : 5);
     assert.equal(ram[ws.SID_MODEL], model === '8580' ? 1 : 0, 'SID model detected');
     assert.equal(ram[ws.SID_ARMSID], armsid ? 0x80 : 0, 'ARMSID detected');
-    assert.equal(screenText(ram, 14).trim(), 'DETECTED SID: ' + (armsid ? 'ARMSID ' : '') + model, 'Detected SID line');
-    const cursor = armsid ? 7 : model === '8580' ? 5 : 3;
-    for (const [row, line] of MODE_LINES) {
-      assert.equal(screenText(ram, row).trim(), line, 'Mode selector line ' + row);
-      assert.equal(ram[0x400 + row * 40 + 4] >> 7, row === cursor ? 1 : 0, 'Cursor on line ' + row);
-    }
+    assert.equal(modeText(18), 'SID   ' + (armsid ? 'ARMSID ' : '') + model, 'Detected SID line');
+    assert.equal(modeText(20), armsid && model === '6581' ? 'Set to 8580 for ARM2SID playback' : '');
     assert.deepEqual([...board.c64.io.subarray(0x41d, 0x420)], [0, 0, 0], 'ARMSID interface closed');
     const table = ram.slice(ws['TABLE_' + played], ws['TABLE_' + played] + 256);
     return sample => table[sample];
@@ -852,8 +858,9 @@ function simulate(scenario, power, expectLoader = false) {
       const digimax = scenario === 'wav-digimax';
       const dac = digimax ? sample => sample : sid8(ws, '8580');
       if (digimax) {
-        key(0x91);              // up from the 6581 line wraps to DIGIMAX
-        assert.ok(board.run(500, () => ram[0xc6] === 0), 'Key not read');
+        barOn(5);
+        keyRead(0x91);          // up from the 6581 line wraps to DigiMAX
+        barOn(13);
       }
       key(13);
       assert.ok(board.run(2000, () => at(ws.SetupInterrupt)), 'No WAV timer setup');
@@ -1313,21 +1320,25 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(manual.length, 100, 'Playback stopped after ' + manual.length + ' samples');
       manual.forEach(([, , value], i) => assert.equal(value, dac8580(sound[i]), 'SID 8-BIT 8580 sample ' + i));
       pluginBack('SPACE during SOUND.WAV playback', () => tapKey(7, 4));
-      // An ARMSID set to 8580: its line and the table measured on an ARM2SID.
+      // An ARM2SID set to 6581, Digifix by its pin: 8580 and 0% by software while
+      // the ARM2SID line plays, with the table measured that way.
+      const arm2 = board.c64.arm2 = new Arm2Sid({ models: ['6', '6'], digifix: { software: false, value: -2 } });
       board.c64.armsid = true;
-      board.c64.sidModel = '8580';
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
-      const dacArmsid = sid8(ws, '8580', 'ARM2SID', true);
+      const dacArmsid = sid8(ws, '6581', 'ARM2SID', true);
+      assert.deepEqual(arm2.models, ['6', '6'], 'Set before the mode was chosen');
       key(13);
       assert.ok(board.run(2000, () => at(ws.PLAYING)), 'ARMSID playback loop never ran');
+      assert.deepEqual([arm2.models[0], arm2.digifix], ['8', { software: true, value: 0 }]);
       const fromArmsid = board.c64.sid.length;
       board.run(50);
       const armsid = board.c64.sid.slice(fromArmsid).filter(w => w[1] === 0x18).slice(0, 100);
       assert.equal(armsid.length, 100, 'Playback stopped after ' + armsid.length + ' samples');
       armsid.forEach(([, , value], i) => assert.equal(value, dacArmsid(sound[i]), 'SID 8-BIT ARM2SID sample ' + i));
       pluginBack('RETURN during ARMSID playback', () => tapKey(0, 1));
+      assert.deepEqual([arm2.models, arm2.digifix, arm2.saves], [['6', '6'], { software: false, value: -2 }, []], 'ARM2SID as it was');
+      board.c64.arm2 = null;
       board.c64.armsid = false;
-      board.c64.sidModel = '6581';
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
       pluginBack('RUN/STOP in the WAV mode selector', () => key(3));
       const cs = symbols('cvdplugin.txt');

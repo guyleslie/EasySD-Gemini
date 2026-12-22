@@ -114,8 +114,9 @@ class CIA {
 // chip sees a 0 there. Commands as in the maker's tool (sidapi.h); a new map
 // counts from 0.9 s after it was saved.
 export class Arm2Sid {
-  constructor({ map = [1, 1, 1, 1, 0, 0, 0, 0], mode = 0, mono = 0, socket = 0, a5 = true, a8 = true, io = false, models = ['6', '6'] } = {}) {
-    Object.assign(this, { map: [...map], mode, mono, socket, a5, a8, io, answer: [0, 0], saves: [], commands: [], models: [...models], open: [false, false] });
+  constructor({ map = [1, 1, 1, 1, 0, 0, 0, 0], mode = 0, mono = 0, socket = 0, a5 = true, a8 = true, io = false, models = ['6', '6'],
+    digifix = { software: false, value: 0 } } = {}) {
+    Object.assign(this, { map: [...map], mode, mono, socket, a5, a8, io, answer: [0, 0], saves: [], commands: [], models: [...models], open: [false, false], digifix: digifix && { ...digifix } });
     this.next = { map: [...map], mode, mono, socket };
     this.ready = Infinity;
   }
@@ -154,6 +155,13 @@ export class Arm2Sid {
     this.commands.push(text);
     this.answer = { II: [2, 0x4c], MM: [mode, 0], XM: [mono, socket], LM: [map[0] | map[1] << 4, map[2] | map[3] << 4],
       HM: [map[4] | map[5] << 4, map[6] | map[7] << 4] }[text] ?? this.answer;
+    // Digifix, null on an older chip: "d" "I", "8" "I" read it, "d"/"D" "A" and
+    // $Bx "A" set it.
+    const fix = this.digifix;
+    if (fix && text === 'dI') this.answer = [0x64, fix.software ? 0x58 : 0];
+    if (fix && text === '8I') this.answer = [0x44, 128 + 8 * fix.value];
+    if (fix && (text === 'dA' || text === 'DA')) fix.software = text === 'dA';
+    if (fix && text[1] === 'A' && (code & 0xf0) === 0xb0) fix.value = (code & 15) << 28 >> 28;
     if (text[1] === 'M' && text[0] >= '0' && text[0] <= '7') this.next.mode = code & 7;
     if (text === 'SM' || text === 'RM') this.next.mono = Number(text === 'RM');
     if (text === 'CM' || text === 'EM') this.next.socket = Number(text === 'EM');

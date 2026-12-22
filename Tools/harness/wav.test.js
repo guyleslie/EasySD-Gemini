@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DECODE } from '@sfotty-pie/sfotty';
-import { C64 } from './c64.js';
+import { Arm2Sid, C64 } from './c64.js';
 
 const root = new URL('../../EasySD/build/', import.meta.url);
 const prg = readFileSync(new URL('plugins/wavplugin.prg', root));
@@ -113,4 +113,44 @@ test('SID modes: a held exit key, the joystick and other keys do not stop playba
   for (const key of [[0, 1], [7, 4], [7, 7]]) play(samples, { key, stop: true });
   for (const key of [[0, 4], [7, 1], [3, 7]]) play(samples, { key });
   play(samples, { joystick: 0x6d });
+});
+
+// ARMSID_FOR_WAV, then ARMSID_BACK, on an ARM2SID with these settings.
+function setUp(options) {
+  const kernal = Buffer.alloc(8192);
+  kernal.writeUInt16LE(0x0200, 0x1ffc);
+  const c = new C64({ kernal, cart: Buffer.alloc(65536) }, () => {});
+  const arm2 = c.arm2 = new Arm2Sid(options);
+  c.armsid = true;
+  c.ram.set([0x2f, 0x37]);
+  c.ram.set(prg.subarray(2), prg.readUInt16LE(0));
+  const call = to => [0x20, to & 255, to >> 8];
+  c.ram.set([0x78, ...call(ws.ARMSID_FOR_WAV), 0xea, ...call(ws.ARMSID_BACK), 0x4c, 8, 2], 0x200);
+  const until = pc => {
+    for (const end = c.cycle + 1e6; c.cpu.PC !== pc || c.cpu.state !== DECODE; c.tick()) assert.ok(c.cycle < end, 'timeout');
+    assert.equal(c.armsidOpen, false, 'configuration left open');
+    return { model: arm2.models[0], digifix: arm2.digifix && { ...arm2.digifix } };
+  };
+  return { played: until(0x204), after: until(0x208), arm2 };
+}
+
+test('an ARMSID is set as the table was measured, and back', () => {
+  for (const model of ['6', '7', '8']) {
+    for (const software of [false, true]) {
+      for (let value = -4; value <= 4; value++) {
+        const digifix = { software, value };
+        const { played, after, arm2 } = setUp({ models: [model, '6'], digifix });
+        assert.deepEqual(played, { model: '8', digifix: { software: true, value: 0 } });
+        assert.deepEqual(after, { model, digifix });
+        assert.deepEqual([arm2.models[1], arm2.saves], ['6', []]);
+        if (model === '8' && software && !value) assert.ok(arm2.commands.every(c => c[1] === 'I'), 'nothing to change');
+      }
+    }
+  }
+});
+
+test('an ARMSID without Digifix gets the model alone', () => {
+  const { played, after, arm2 } = setUp({ models: ['6', '6'], digifix: null });
+  assert.deepEqual([played.model, after.model], ['8', '6']);
+  assert.ok(!arm2.commands.some(c => c[1] === 'A'));
 });

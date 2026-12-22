@@ -29,7 +29,6 @@
 HEADER		= $0200
 MOVER		= $0334
 IMAGE		= $E000			; RAM under the KERNAL
-SCREENRAM	= $0400
 ROW_TITLE	= 4
 ROW_AUTHOR	= 5
 ROW_RELEASED	= 6
@@ -44,21 +43,7 @@ LEFT_AT		= 3			; the first column of the text
 VALUE_AT	= 10			; what the chip rows say
 OFF_SCREEN	= SCREENRAM + 1000	; the 24 bytes nobody sees
 
-; The menu's colours.
-BLACK		= 0
-WHITE		= 1
-CYAN		= 3			; what changes while a tune plays, and the keys
-DARK		= 11
-GREY		= 12
-
 .include "../../Loader/APIMacros.s"
-
-; PRINT text, row, column, colour
-PRINT	.macro
-	JSR PRINTINLINE
-	.word SCREENRAM + (\2) * 40 + \3, \1
-	.byte \4
-	.endm
 
 	*=$080E
 
@@ -496,91 +481,21 @@ MOVER_SIZE = * - MOVER_CODE
 
 ; ------------------------------------------------------------ the screen
 
-; The menu's frame and colours, with two more lines across for the three parts:
-; the tune, what plays now, the chips.
+; The menu's frame, with two more lines across for the three parts: the tune,
+; what plays now, the chips.
 INITSCREEN
-	LDA #DARK
-	STA $D020
-	LDA #GREY
-	STA $D021
-	LDA #$17			; the mixed-case character set
-	STA $D018
-	LDX #0
--	LDA #$20
-	STA SCREENRAM,X
-	STA SCREENRAM + $100,X
-	STA SCREENRAM + $200,X
-	STA SCREENRAM + $300,X
-	LDA #DARK
-	STA $D800,X
-	STA $D900,X
-	STA $DA00,X
-	STA $DB00,X
-	INX
-	BNE -
-	; Both sides, all the way down.
-	STX $FB
-	LDA #>SCREENRAM
-	STA $FC
-	LDX #25
--	LDY #0
-	JSR SIDE
-	LDY #39
-	JSR SIDE
-	CLC
-	LDA $FB
-	ADC #40
-	STA $FB
-	BCC +
-	INC $FC
-+	DEX
-	BNE -
-	; The rows with more than the sides.
-	LDX #39
--	LDA FRAME_TOP,X
-	STA SCREENRAM,X
-	LDA FRAME_TOP + 40,X
-	STA SCREENRAM + 40,X
-	LDA FRAME_BOTTOM,X
-	STA SCREENRAM + 9*40,X
-	STA SCREENRAM + 13*40,X
-	STA SCREENRAM + 23*40,X
-	LDA FRAME_BOTTOM + 40,X
-	STA SCREENRAM + 24*40,X
+	JSR DRAWFRAME
+	LDX #<(SCREENRAM + 9*40)
+	LDY #>(SCREENRAM + 9*40)
+	JSR DIVIDER
+	LDX #<(SCREENRAM + 13*40)
+	LDY #>(SCREENRAM + 13*40)
+	JSR DIVIDER
+	LDX #31
 	LDA #WHITE
-	STA $D800 + 40,X
-	STA $D800 + 9*40,X
-	STA $D800 + 13*40,X
-	STA $D800 + 23*40,X
-	STA $D800 + ROW_TITLE*40,X
-	CPX #29				; from there on the name tag
-	BCC +
-	LDA #BLACK
-+	STA $D800,X
+-	STA $D800 + ROW_TITLE*40 + LEFT_AT,X
 	DEX
 	BPL -
-	LDA #WHITE			; the blocks beside the last row
-	STA $D800 + 24*40 + 1
-	STA $D800 + 24*40 + 38
-	LDX #HEAD_LENGTH - 1
--	LDA HEAD,X
-	STA SCREENRAM + 40 + 1,X
-	DEX
-	BPL -
-	RTS
-
-; A piece of the frame at column Y of the row at ($FB).
-SIDE	LDA #$5D
-	STA ($FB),Y
-	LDA $FC
-	PHA
-	CLC
-	ADC #>($D800 - SCREENRAM)
-	STA $FC
-	LDA #WHITE
-	STA ($FB),Y
-	PLA
-	STA $FC
 	RTS
 
 DRAW	LDA #>(SCREENRAM + ROW_TITLE * 40)
@@ -817,60 +732,6 @@ DG_SUB	SBC #0
 	PLA
 +	RTS
 
-; The text of a PRINT: its five bytes of parameters follow the JSR.
-PRINTINLINE
-	PLA
-	STA $FB
-	PLA
-	STA $FC
-	LDY #1
-	LDA ($FB),Y
-	STA $FD
-	INY
-	LDA ($FB),Y
-	STA $FE
-	INY
-	LDA ($FB),Y
-	TAX
-	INY
-	LDA ($FB),Y
-	PHA
-	INY
-	LDA ($FB),Y
-	STA INK
-	CLC
-	LDA $FB
-	ADC #6
-	STA PI_BACK + 1
-	LDA $FC
-	ADC #0
-	STA PI_BACK + 2
-	PLA
-	TAY
-	JSR PRINTTEXT
-PI_BACK	JMP $FFFF
-
-; Screen-code text at X (low), Y (high) to ($FD), up to its 0, in the colour INK.
-PRINTTEXT
-	STX $FB
-	STY $FC
-	LDY #0
--	LDA ($FB),Y
-	BEQ +
-	STA ($FD),Y
-	INY
-	BNE -
-+	CLC
-	LDA $FE
-	ADC #>($D800 - SCREENRAM)
-	STA $FE
-	LDA INK
--	DEY
-	BMI +
-	STA ($FD),Y
-	BPL -				; always
-+	RTS
-
 ; The header's text at offset X to the place A on page $FE: 32 characters, or up
 ; to the first 0.
 FIELD	STA $FD
@@ -923,9 +784,6 @@ ACCENTS	.text "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPs"
 	.text "aaaaaaaceeeeiiiidnooooo/ouuuuypy"
 	.cerror * - ACCENTS != 64, "accent table"
 
-; The frame as the menu has it, from its picture: rows 0, 1, 23 and 24.
-FRAME_TOP	.binary "../../build/menu.bin", 2, 80
-FRAME_BOTTOM	.binary "../../build/menu.bin", 2 + 23*40, 80
 HEAD		.byte $A0, $40, $D3, $C9, $C4, $A0, $90, $8C, $81, $99, $85, $92, $40, $A0
 HEAD_LENGTH	= * - HEAD		; "SID player" reversed
 
@@ -967,7 +825,9 @@ STR_8580	.null "8580"
 STR_ARMSID	.null "ARMSID "
 ARMSID_LENGTH	= * - STR_ARMSID - 1
 
+.include "../Common/Screen.s"
 .include "../Common/SidDetect.s"
+.include "../Common/ArmsidSet.s"
 .include "SecondSid.s"
 .include "SidModel.s"
 
@@ -984,7 +844,6 @@ ALLOWED		.byte 0, 0
 FLAGGED		.byte 0			; FINDROOM's second pass
 BASE		.byte 0
 DELTA		.byte 0
-INK		.byte 0
 SONG		.byte 0			; the first to play, from 0
 SONG_AT		.word OFF_SCREEN	; one song: its number is not shown
 TIME_AT		.word SCREENRAM + ROW_PLAYING * 40 + 32

@@ -8,7 +8,8 @@
 ;                         detected model's line
 ;   2 = SID 8-bit ARM2SID — as 1, with a table measured on an ARM2SID in
 ;                         8580 emulation (Arm2SidTable.s, Tools/sidrec);
-;                         the selector starts here on an ARMSID set to 8580
+;                         the selector starts here on an ARMSID, which is
+;                         set to that emulation while it plays (ArmsidWav.s)
 ;   3 = SID 4-bit digi  — upper nibble of sample -> $D418 master volume
 ;   4 = DigiMax 8-bit   — full sample byte -> CIA2 PORT B ($DD01)
 ; The SID modes run the same IRQ handler: it writes D418_TABLE[sample].
@@ -23,7 +24,10 @@
 ;       SEL does the same from the firmware side.
 ;       On file-open error: PROT_ExitToMenu is called directly.
 
-.enc "screen"    ; all .text literals use C64 screen codes
+; Screen codes of the mixed-case character set (.enc "screen" is for the other).
+.enc "mixed"
+.cdef " Z", $20
+.cdef "az", $01
 
 ; ---- Plugin-local zero page ----
 PLAYTYPE        = $A3           ; zero-based selector row
@@ -53,23 +57,24 @@ PLAYTYPE_DIGIMAX   = 4
 ; MAIN — open file, select mode, start playback
 ; ============================================================
 MAIN:
-        JSR SAVESTATE           ; save VIC / $01 / $DD00 state
-        JSR INIT                ; clear screen, disable IRQs
+        CLD
+        JSR DISABLEINTERRUPTS
+        JSR PROT_HideDisplay
+        JSR INITSCREEN
         JSR PROT_StartTalking   ; initialise cartridge communication
 
         #LOADMEDIAPATH MEDIAPATH_BUF    ; recover path from $FF00 shadow
 
-        JSR PROT_DisableDisplay
-
         LDX #<MEDIAPATH_BUF
         LDY #>MEDIAPATH_BUF
         JSR PROT_SetNameZ
-        BCS ERROR_OPENING_FILE
+        BCS NOT_OPENED
 
         LDX #01
         JSR PROT_OpenFile
         BCC OPENED
-        JMP ERROR_OPENING_FILE
+NOT_OPENED:
+        JMP NOT_OPEN
 
 OPENED:
         #GETFILEINFO INFOBUF    ; where the samples are and how many
@@ -86,25 +91,9 @@ OPENED:
         BCS LEAVE_TO_MENU
         JSR DETECT_SID          ; display still off, IRQs off: no stolen cycles
 
-OPENINGCONT:
-        JSR PROT_EnableDisplay
-
         ; Display mode selection menu, returns PLAYTYPE in A
         JSR ShowModeSelector
         STA PLAYTYPE
-
-        ; Clear screen before starting playback
-        LDA #$93
-        JSR CHROUT
-
-        JMP STREAMFILE
-
-; ---- Error path: file could not be opened ----
-ERROR_OPENING_FILE:
-        JSR PROT_EnableDisplay
-        JSR RESTORESTATE        ; restore VIC/$01 before handing control back
-        JSR PROT_ExitToMenu
-        RTS                     ; never reached
 
 ; ============================================================
 ; STREAMFILE — start IO2 stream, launch IRQ
@@ -113,7 +102,16 @@ STREAMFILE:
         ; The VIC fetches badlines until the end of the picture in which DEN
         ; is cleared. Wait for it: one would delay a timer IRQ by 43 cycles.
         JSR PROT_HideDisplay
+        LDA #BLACK              ; the border is all there is to see now
+        STA $D020
 
+        LDA PLAYTYPE
+        CMP #PLAYTYPE_ARM2SID
+        BNE +
+        BIT SID_ARMSID
+        BPL +
+        JSR ARMSID_FOR_WAV
++
         ; Start Arduino IO2 double-buffer streaming.
         ; A=0 initialDelay, X=0 countStreamedBytes, Y=$80 EOF pad byte
         ; ($80 = mid-scale silence for unsigned 8-bit PCM)
@@ -158,6 +156,7 @@ STOP_PLAYBACK:
         ; last strobe and listens again. Wait 200 ms, then open a session.
         LDX #10
         JSR WAITFRAMES
+        JSR ARMSID_BACK
         JSR PROT_StartTalking
         ; fall through
 
@@ -167,6 +166,7 @@ STOP_PLAYBACK:
 ; ============================================================
 LEAVE_TO_MENU:
         JSR PROT_CloseFile
+NOT_OPEN:
         JSR PROT_ExitToMenu
 LEAVE_HALT:
         JMP LEAVE_HALT
@@ -401,34 +401,6 @@ NMIDIGI_InitNew:
         STA CIA_2_BASE + DDR_B  ; PORT B all-output (DigiMax data lines)
         RTS
 
-; ============================================================
-; INIT — screen clear, interrupt disable
-; ============================================================
-INIT:
-        CLD
-        LDA #$93
-        JSR CHROUT              ; KERNAL: clear screen
-        LDA #$00
-        STA $D020               ; black border
-        LDA #$0B
-        STA $D021               ; dark grey background
-        JSR INITPC
-        JSR DISABLEINTERRUPTS
-        RTS
-
-; INITPC — fill all 1000 color RAM positions with $0F (white)
-INITPC:
-        LDX #$00
-        LDA #$0F
-INITPC_LOOP:
-        STA $D800, X
-        STA $D900, X
-        STA $DA00, X
-        STA $DB00, X
-        INX
-        BNE INITPC_LOOP
-        RTS
-
 ; DISABLEINTERRUPTS — silence all interrupt sources
 DISABLEINTERRUPTS:
         LDY #$7F
@@ -514,122 +486,56 @@ S8_COPYARM2SID:
         RTS
 
 .include "../Common/SidDetect.s"
-
-; ============================================================
-; State save / restore — called at plugin entry and error exit
-; ============================================================
-FORCEIO:
-        LDA $01
-        ORA #$04                ; ensure I/O ($D000-$DFFF) is visible
-        STA $01
-        RTS
-
-SAVESTATE:
-        LDA $01
-        STA SAVED_01
-        LDA $DD00
-        STA SAVED_DD00
-        LDA $D011
-        STA SAVED_D011
-        LDA $D016
-        STA SAVED_D016
-        LDA $D018
-        STA SAVED_D018
-        LDA $D020
-        STA SAVED_D020
-        LDA $D021
-        STA SAVED_D021
-        LDA $D022
-        STA SAVED_D022
-        LDA $D023
-        STA SAVED_D023
-        RTS
-
-RESTORESTATE:
-        JSR FORCEIO
-        LDA SAVED_01
-        STA $01
-        LDA SAVED_DD00
-        STA $DD00
-        LDA SAVED_D018
-        STA $D018
-        LDA SAVED_D016
-        STA $D016
-        LDA SAVED_D011
-        STA $D011
-        LDA SAVED_D020
-        STA $D020
-        LDA SAVED_D021
-        STA $D021
-        LDA SAVED_D022
-        STA $D022
-        LDA SAVED_D023
-        STA $D023
-        RTS
-
-SAVED_01:   .byte 0
-SAVED_DD00: .byte 0
-SAVED_D011: .byte 0
-SAVED_D016: .byte 0
-SAVED_D018: .byte 0
-SAVED_D020: .byte 0
-SAVED_D021: .byte 0
-SAVED_D022: .byte 0
-SAVED_D023: .byte 0
+.include "../Common/ArmsidSet.s"
+.include "ArmsidWav.s"
+.include "../Common/Screen.s"
 
 ; ============================================================
 ; ShowModeSelector — playback mode selection menu
-; Returns the selected PLAYTYPE in A (the item's number). The cursor starts
-; on the 8-bit line of the detected SID, the 6581 one if none answered;
-; on an ARMSID set to 8580 the ARM2SID line, on one set otherwise SID 4-BIT.
-; The other lines stay there for a SID the detection misjudges.
+; Returns the selected PLAYTYPE in A (the item's number). The bar starts on
+; the 8-bit line of the detected SID, the 6581 one if none answered, and on
+; an ARMSID on the ARM2SID line. The other lines stay there for a SID the
+; detection misjudges.
 ; Key handling: DOWN ($11) / UP ($91) move, wrapping, RETURN ($0D)
 ; confirms, RUN/STOP ($03) goes back to the menu.
 ; Uses polled SCNKEY+GETIN - CIA IRQs are disabled during menu.
 ; ============================================================
 MENU_ITEMS      = 5
-MENU_CURSOR:    .byte 0         ; the item under the cursor, a PLAYTYPE
-MS_INVERT:      .byte 0         ; $80 while printing the selected item
+MENU_ROW        = 5             ; the first one's; one row free between two
+BAR_AT          = 3             ; the bar over the selected item
+BAR_WIDTH       = 34
+TEXT_AT         = 4
+ROW_SID         = 18
+ROW_SETS        = 20
 
-STR_TITLE:      .text "WAV PLAYER - SELECT MODE"
-                .byte 0
-STR_SID4:       .text "SID 4-BIT"
-                .byte 0
-STR_DIGIMAX:    .text "DIGIMAX"
-                .byte 0
-STR_FOUND:      .text "DETECTED SID: "
-STR_FOUND_MODEL: .fill 16, 0    ; DETECT_SID writes the name here
-STR_MODELS:     .text "6581"
-                .byte 0
-                .text "8580"
-                .byte 0
-                .text "UNKNOWN"
-                .byte 0
-STR_ARMSID:     .text "ARMSID "
-                .byte 0
-
-; One entry per PLAYTYPE: the text, and where it goes on the screen.
-MS_TEXT_LO:     .byte <STR_SID8_6581, <STR_SID8_8580, <STR_ARM2SID, <STR_SID4, <STR_DIGIMAX
-MS_TEXT_HI:     .byte >STR_SID8_6581, >STR_SID8_8580, >STR_ARM2SID, >STR_SID4, >STR_DIGIMAX
-MS_ROW_LO:      .byte <($0400 + 3*40 + 4), <($0400 + 5*40 + 4), <($0400 + 7*40 + 4), <($0400 + 9*40 + 4), <($0400 + 11*40 + 4)
-MS_ROW_HI:      .byte >($0400 + 3*40 + 4), >($0400 + 5*40 + 4), >($0400 + 7*40 + 4), >($0400 + 9*40 + 4), >($0400 + 11*40 + 4)
+INITSCREEN:
+        JSR DRAWFRAME
+        LDX #<(SCREENRAM + 16*40)
+        LDY #>(SCREENRAM + 16*40)
+        JSR DIVIDER
+        #PRINT STR_SID8_6581, MENU_ROW, TEXT_AT, DARK
+        #PRINT STR_SID8_8580, MENU_ROW + 2, TEXT_AT, DARK
+        #PRINT STR_ARM2SID, MENU_ROW + 4, TEXT_AT, DARK
+        #PRINT STR_SID4, MENU_ROW + 6, TEXT_AT, DARK
+        #PRINT STR_DIGIMAX, MENU_ROW + 8, TEXT_AT, DARK
+        #PRINT STR_SID, ROW_SID, TEXT_AT, DARK
+        #PRINT STR_CRSR, 24, 3, CYAN
+        #PRINT STR_MODE, 24, 8, DARK
+        #PRINT STR_RETURN, 24, 14, CYAN
+        #PRINT STR_PLAY, 24, 21, DARK
+        #PRINT STR_STOP, 24, 27, CYAN
+        #PRINT STR_MENU, 24, 32, DARK
+        RTS
 
 ShowModeSelector:
-        LDA #$00
-        STA $D020
-        STA $D021
-        LDA #$93
-        JSR CHROUT
-
+        #PRINT STR_FOUND_MODEL, ROW_SID, TEXT_AT + 6, WHITE
         LDA SID_MODEL           ; 0 or 1: that model's 8-bit line
         BIT SID_ARMSID
         BPL MSSEL_SID
-        CMP #1                  ; an ARMSID set to 8580: the measured table
-        BNE MSSEL_ARMSID_OTHER
-        LDA #PLAYTYPE_ARM2SID
-        BNE MSSEL_START
-MSSEL_ARMSID_OTHER:
-        LDA #PLAYTYPE_SID4      ; no table measured for its other settings
+        CMP #1
+        BEQ +
+        #PRINT STR_SETS, ROW_SETS, TEXT_AT, DARK
++       LDA #PLAYTYPE_ARM2SID
         BNE MSSEL_START
 MSSEL_SID:
         CMP #2
@@ -637,35 +543,15 @@ MSSEL_SID:
         LDA #PLAYTYPE_SID8_6581
 MSSEL_START:
         STA MENU_CURSOR
-        LDA #0
-        STA MS_INVERT
-
-        LDA #<STR_FOUND
-        STA $FB
-        LDA #>STR_FOUND
-        STA $FC
-        LDA #<($0400 + 14*40 + 4)
-        STA $FD
-        LDA #>($0400 + 14*40 + 4)
-        STA $FE
-        JSR PrintStringAt
-
-        LDA #<STR_TITLE
-        STA $FB
-        LDA #>STR_TITLE
-        STA $FC
-        LDA #<($0400 + 1*40 + 4)
-        STA $FD
-        LDA #>($0400 + 1*40 + 4)
-        STA $FE
-        JSR PrintStringAt
+        JSR MS_BAR
+        JSR PROT_EnableDisplay
 
 MSSEL_LOOP:
-        JSR MS_Render
         JSR SCNKEY
         JSR GETIN
         BEQ MSSEL_LOOP
 
+        LDX MENU_CURSOR
         CMP #$11                ; cursor DOWN
         BEQ MSSEL_DOWN
         CMP #$91                ; cursor UP
@@ -673,69 +559,85 @@ MSSEL_LOOP:
         CMP #$0D                ; RETURN - confirm
         BEQ MSSEL_SELECT
         CMP #$03                ; RUN/STOP - back to the menu
-        BEQ MSSEL_LEAVE
-        JMP MSSEL_LOOP
-
-MSSEL_LEAVE:
+        BNE MSSEL_LOOP
         JMP LEAVE_TO_MENU
 
 MSSEL_DOWN:
-        LDX MENU_CURSOR
         INX
         CPX #MENU_ITEMS
         BCC MSSEL_MOVED
         LDX #0
         BEQ MSSEL_MOVED
 MSSEL_UP:
-        LDX MENU_CURSOR
         DEX
         BPL MSSEL_MOVED
         LDX #MENU_ITEMS - 1
 MSSEL_MOVED:
-        STX MENU_CURSOR
+        TXA
+        PHA
+        JSR PROT_WaitBorder     ; both bars change below the picture
+        JSR MS_BAR
+        PLA
+        STA MENU_CURSOR
+        JSR MS_BAR
         JMP MSSEL_LOOP
 
 MSSEL_SELECT:
-        LDA MENU_CURSOR
+        TXA
         RTS
 
-MS_Render:
-        LDX #MENU_ITEMS - 1
-MSR_ITEM:
-        LDA MS_TEXT_LO, X
-        STA $FB
-        LDA MS_TEXT_HI, X
-        STA $FC
+; Turn the bar over item MENU_CURSOR on or off: ~1300 cycles.
+MS_BAR:
+        LDX MENU_CURSOR
         LDA MS_ROW_LO, X
+        STA $FB
         STA $FD
         LDA MS_ROW_HI, X
+        STA $FC
+        CLC
+        ADC #>($D800 - SCREENRAM)
         STA $FE
-        LDA #0
-        CPX MENU_CURSOR
-        BNE MSR_PLAIN
-        LDA #$80                ; reverse: the selected item
-MSR_PLAIN:
-        STA MS_INVERT
-        JSR PrintStringAt
-        DEX
-        BPL MSR_ITEM
-        LDA #0
-        STA MS_INVERT
+        LDY #BAR_WIDTH - 1
+MSB_NEXT:
+        LDA ($FB), Y
+        EOR #$80
+        STA ($FB), Y
+        ASL                     ; carry: reversed now
+        LDA #DARK
+        BCC MSB_COLOR
+        LDA #WHITE
+MSB_COLOR:
+        STA ($FD), Y
+        DEY
+        BPL MSB_NEXT
         RTS
 
-; Print the zero-terminated screen-code text at ($FB) to ($FD), each
-; character ORed with MS_INVERT. Uses A and Y.
-PrintStringAt:
-        LDY #0
-PSA_LOOP:
-        LDA ($FB), Y
-        BEQ PSA_DONE
-        ORA MS_INVERT
-        STA ($FD), Y
-        INY
-        JMP PSA_LOOP
-PSA_DONE:
-        RTS
+MENU_CURSOR:    .byte 0         ; the item under the bar, a PLAYTYPE
+MS_ROWS         = SCREENRAM + MENU_ROW * 40 + BAR_AT + range(MENU_ITEMS) * 80
+MS_ROW_LO:      .byte <MS_ROWS
+MS_ROW_HI:      .byte >MS_ROWS
+
+HEAD:           .byte $A0, $40, $D7, $C1, $D6, $A0, $90, $8C, $81, $99, $85, $92, $40, $A0
+HEAD_LENGTH     = * - HEAD      ; "WAV player" reversed
+
+STR_SID8_6581:  .null "SID 8-bit, 6581"
+STR_SID8_8580:  .null "SID 8-bit, 8580"
+STR_ARM2SID:    .null "SID 8-bit, ARM2SID"
+STR_SID4:       .null "SID 4-bit"
+STR_DIGIMAX:    .null "DigiMAX"
+STR_SID:        .null "SID"
+STR_SETS:       .null "Set to 8580 for ARM2SID playback"
+STR_CRSR:       .null "CRSR"
+STR_MODE:       .null "mode"
+STR_RETURN:     .null "RETURN"
+STR_PLAY:       .null "play"
+STR_STOP:       .null "STOP"
+STR_MENU:       .null "menu"
+STR_FOUND_MODEL: .fill 16, 0    ; DETECT_SID writes the name here
+STR_MODELS:     .null "6581"
+                .null "8580"
+                .null "UNKNOWN"
+STR_ARMSID:     .null "ARMSID "
 
 ; ============================================================
 ; WAITFRAMES — wait X raster frames
@@ -757,7 +659,7 @@ WFDELAY:
 ; ============================================================
 ; Data
 ; ============================================================
-MEDIAPATH_BUF:  .fill 256, 0
+MEDIAPATH_BUF:  .fill FILE_PATH_SHADOW_MAX + 1, 0
 EXITKEY_WORK:   .fill 3, 0
 
 SID_MODEL:      .byte 2         ; DETECT_SID: 0 = 6581, 1 = 8580, 2 = unknown
@@ -773,13 +675,6 @@ INFOBUF = D418_TABLE            ; PROT_GetInfoForFile takes a whole page
 .if * - TABLE_ARM2SID != 256
 .error "ARM2SID requires a full 256-byte table"
 .endif
-
-STR_SID8_6581:  .text "SID 8-BIT 6581"
-                .byte 0
-STR_SID8_8580:  .text "SID 8-BIT 8580"
-                .byte 0
-STR_ARM2SID:    .text "SID 8-BIT ARM2SID"
-                .byte 0
 
 .include "../../Loader/CartLibStream.s"
 

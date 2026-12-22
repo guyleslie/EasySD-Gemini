@@ -262,14 +262,6 @@ ARM_SETM
 	JSR ARM_ASK
 	JMP ARMSID_WAIT
 
-; Command A, X. Out: the answer in A, X.
-ARM_ASK	STA $D41F
-	STX $D41E
-	JSR ARMSID_WAIT
-	LDA $D41B
-	LDX $D41C
-	RTS
-
 SECOND		.byte 0
 SECOND_FOUND	.byte 0
 SECOND_AT	.word 0
