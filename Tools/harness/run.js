@@ -464,6 +464,18 @@ function simulate(scenario, power, expectLoader = false) {
     board.run(100);
     board.c64.key = null;
   }
+  // RESTORE again and again at a program that waits for a key: it must not
+  // change a byte of the program or its data.
+  function restoreKeys(name) {
+    const before = Buffer.from(ram.subarray(0x800, 0xd000));
+    for (let i = 0; i < 25; i++) {
+      board.c64.restore();
+      board.run(1.37);
+    }
+    const changed = before.findIndex((byte, i) => byte !== ram[0x800 + i]);
+    assert.equal(changed, -1, 'RESTORE in ' + name + ' changed $' + (0x800 + changed).toString(16));
+    pass('RESTORE changes nothing in ' + name);
+  }
   // A player that opens its session again after its stream: by then the
   // firmware must have left the stream and hidden the cartridge.
   function watchSessionAfterStream(startTalking) {
@@ -743,6 +755,7 @@ function simulate(scenario, power, expectLoader = false) {
         board.c64.key = null;
         board.run(150);
       }
+      restoreKeys('the menu');
       tap(7); // cursor down
       assert.equal(ram[sym.CURRENTROW], 1, 'SCNKEY did not move to row 2');
       tap(1); // RETURN
@@ -855,6 +868,7 @@ function simulate(scenario, power, expectLoader = false) {
       const path = ram.toString('latin1', ws.MEDIAPATH_BUF, ws.MEDIAPATH_BUF + 64).split('\0')[0];
       assert.equal(path, '/' + media);
       pass('WAVPLUGIN.PRG running, media ' + path);
+      restoreKeys('the mode selector');
       const digimax = scenario === 'wav-digimax';
       const dac = digimax ? sample => sample : sid8(ws, '8580');
       if (digimax) {

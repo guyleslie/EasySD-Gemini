@@ -1,6 +1,6 @@
 # Next Steps
 
-Working plan, last updated 2026-12-22. Companion documents: `docs/DEBUG_TOOLING.md`
+Working plan, last updated 2026-12-23. Companion documents: `docs/DEBUG_TOOLING.md`
 (hardware debug wiring and logic-analyzer plans), `CLAUDE.md` (rules and budgets),
 `GEMINI.md` (patterns and API details).
 
@@ -53,7 +53,7 @@ from the start of the stream, 3.5 s before. An ARMSID is set to the tune's model
 no play address, and two playable ones leave no room for the player. 1000 random
 ones, 200 of them for two SIDs, load exactly and play on the C64 model.
 
-**The player's screen (2026-12-22, PC-tested only).** It has the menu's frame and
+**The player's screen (2026-12-22, on the C64 since 2026-12-23).** It has the menu's frame and
 colours now: the tune, what plays, the chips, and the keys on the last row. The
 frame comes from the menu's own picture (`build/menu.bin`). Shown only when it says
 something: the song number and the `.` `,` keys with more than one song, the `SID 2`
@@ -61,7 +61,7 @@ row for a tune with a second SID, the tune's model and video standard if the fil
 names them. The letters are the ROM's: the menu's set lies at `$3800`, where tunes
 load. The plugin alone changed.
 
-**Review of the player (2026-12-22, PC-tested only).** An interrupt that a tune's
+**Review of the player (2026-12-22, on the C64 since 2026-12-23).** An interrupt that a tune's
 init turned on stayed on: a play routine with `CLI` then ran into it, and a tune at
 `$E000` hung. The resident part turns CIA1's and the VIC's off after init now. The
 first song's number is on the screen while the tune still loads, and a header text
@@ -76,15 +76,30 @@ chip routines both players use are in `EasySD/Plugins/Common/` (`Screen.s`,
 nothing but noise after a few seconds, when the music gets loud, unlike before. The
 playback code had not changed, only the setup in front of it. The cause is not proven;
 the Digifix commands, never run on a real chip before, are the suspects and are gone. A chip
-on 8580 gets no command at all now, as before. One on 6581 is still set to 8580 and back. To
-check: the same file must sound as it used to.
+on 8580 gets no command at all now, as before. One on 6581 is still set to 8580 and back.
+On the C64 on 2026-12-23: the user reports that everything works.
 
 **The second SID was reported as not recognized (2026-12-22),** on an ARM2SID with
 its other channel at `$D420` that works with other players. The OSC3 test may fail on the real
 chip, and a map that was right already then counted as "nothing to change", so not
 found. `SecondSid.s` now asks the chip first which channel answers at the address, as the
 maker's `test_lr()` does. A tune for one SID shows `SID 2  $D420 not used by this
-tune` if the other channel is there. PC-tested only.
+tune` if the other channel is there. On the C64 on 2026-12-23: works.
+
+**RESTORE and a second review (2026-12-23, PC-tested only).** The card alone changes.
+
+- RESTORE during a WAV hung the player: the KERNAL is off then, and `$FFFA` in the RAM
+  was never set. `BLOCK_RESTORE`, SidPlayer's own until now, is shared (`Common/Restore.s`).
+- RESTORE in the menu and in the WAV player's mode selector ran the ROML receive handler,
+  which stored a byte behind the last page received and changed Y. The vector points at an
+  RTI now after every receive (`PROT_IgnoreRestore`), and from the start in the menu and
+  every plugin.
+- A tune that leaves no room for the player no longer changes the ARMSID's model, which
+  nothing set back. `MATCH` changes nothing if the chip's answer is not "6" or "8".
+- The ARM2SID's channels are asked for before the stream starts: the longest gap between
+  two chunks is 192 ms instead of 227; the firmware gives up at 300.
+- Cursor right and left change the song, as they turn pages in the menu. A key counts only
+  after the one before it went up.
 
 ### PC verification of API v2
 

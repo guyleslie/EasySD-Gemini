@@ -25,8 +25,12 @@ MATCH	STA MA_MODEL
 	LDX #"I"
 	JSR MA_ASK
 	STA MA_OLD
-	LDA MA_MODEL			; 1, 2 -> "6", "8"
-	ASL
+	CMP #"6"
+	BEQ +
+	CMP #"8"
+	BNE MA_CLOSE			; no answer to rely on: change nothing
++	LDA MA_MODEL			; 1, 2 -> "6", "8"
+	ASL				; carry clear
 	ADC #"4"
 	CMP MA_OLD
 	BEQ MA_CLOSE			; it is that already

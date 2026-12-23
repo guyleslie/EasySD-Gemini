@@ -84,6 +84,20 @@ PROT_EndTalking
 
 .include "CartLibSend.s"
 
+; Point the NMI at an RTI. RESTORE pulls /NMI too, and with the receive handler
+; still in place each press would store a byte behind the last page received
+; and change Y. Every PROT_ReceiveFragment ends with this; a program that waits
+; for a key before its first one calls it itself.
+; Registers Out : A changed
+PROT_IgnoreRestore
+	LDA #<NMI_IGNORED
+	STA SOFTNMIVECTOR
+	LDA #>NMI_IGNORED
+	STA SOFTNMIVECTOR+1
+	RTS
+NMI_IGNORED
+	RTI
+
 ; Reads/Receives content from micro. Caller supplies the target address where the data
 ; will be transferred. Screen should be disabled before calling this routine.
 ;-----------------------------------------
@@ -113,6 +127,7 @@ PROT_ReceiveFragment
 	CLV						; V=0 so WAIT_TRANSFER_DONE enters the loop
 	#WAIT_TRANSFER_DONE		; Spin until NMI handler marks all bytes received
 
+	JSR PROT_IgnoreRestore
 	LDA #0
 	CLC
 	RTS

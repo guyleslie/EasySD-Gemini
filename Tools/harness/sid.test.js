@@ -59,6 +59,21 @@ test('no room at all: a message, and a key back to the menu', () => {
   m.c.key = [7, 4];
   assert.ok(m.run(3e6, pc => pc === ss.PROT_CloseFile), 'no exit');
   assert.ok(m.strobes.length > before);
+  // Nothing plays, so an ARM2SID keeps its model.
+  const arm2 = new Arm2Sid({ models: ['8', '8'] });
+  new SidMachine(psid(testTune(0x0900, 0xf700), { load: 0x0900, flags: 0x14 }), { arm2 }).run(3e6);
+  assert.deepEqual([arm2.models, arm2.open], [['8', '8'], [false, false]]);
+});
+
+test('RESTORE does nothing while a tune plays', () => {
+  const m = start(testTune(0x1000));
+  m.run(50000);
+  m.c.ram.writeUInt16LE(0, 0x902);
+  for (let i = 0; i < 100; i++) {
+    m.c.restore();
+    m.run(FRAME - 20);
+  }
+  assert.ok(Math.abs(m.c.ram[0x902] - 100) <= 1, 'play calls ' + m.c.ram[0x902]);
 });
 
 test('songs, keys and leaving', () => {
@@ -78,6 +93,19 @@ test('songs, keys and leaving', () => {
   tap(m, 5, 4); song(1, ++inits);
   tap(m, 5, 7); song(12, ++inits);           // ,
   tap(m, 5, 3); song(11, ++inits);           // -
+  tap(m, 0, 2); song(12, ++inits);           // cursor right
+  for (const shift of [[1, 7], [6, 4]]) {    // SHIFT and that key: left
+    m.c.key = [shift];
+    m.run(100000);
+    m.c.key = [shift, [0, 2]];
+    m.run(100000);
+    m.c.key = [[0, 2]];                      // SHIFT up first is no cursor right
+    m.run(100000);
+    m.c.key = null;
+    m.run(100000);
+    song(shift[0] === 1 ? 11 : 10, ++inits);
+  }
+  tap(m, 5, 4); song(11, ++inits);
   for (const key of [[0, 4], [5, 1], [3, 7]]) tap(m, ...key);
   song(11, inits);
   m.c.key = [7, 7];
@@ -221,7 +249,7 @@ test('the screen', () => {
 
 const dual = (second, machine, options = {}) => {
   const m = start(testTune(0x1000), { version: 3, second, songs: 2, ...options }, machine);
-  m.run(30000);
+  m.run(50000);
   return m;
 };
 const at = second => '$D' + (second >> 4 & 15).toString(16).toUpperCase() + (second & 15).toString(16).toUpperCase() + '0';

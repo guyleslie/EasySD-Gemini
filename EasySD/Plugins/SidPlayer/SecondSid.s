@@ -43,10 +43,8 @@ SECOND_SID
 	INC REMAPPED
 	JMP ARM2_MAP
 SS_SPARE
-	LDA #$42
-	JSR SS_ADDRESS
-	JSR OTHER_CHANNEL
-	BCC SS_DONE
+	LDA AT_D420
+	BEQ SS_DONE
 	INC SPARE
 	LDA #$42
 	STA SECOND
@@ -70,21 +68,41 @@ SS_ADDRESS
 	STA SECOND_AT + 1
 	RTS
 
-; Carry set: an ARM2SID answers at $D400 with one channel and at SECOND_AT with
-; the other. The maker's tool tells them apart like this (test_lr).
-OTHER_CHANNEL
+; Which channel is at $D400, and whether the other one is at $D420, the usual
+; place. An answer takes 27 ms: asked before the stream starts, as there is
+; little time once it runs. Out: AT_D400 = "L", "R" or 0, AT_D420 = 1 or 0.
+ASK_CHANNELS
+	LDA #0
+	STA AT_D400
+	STA AT_D420
 	BIT SID_ARMSID
-	BPL OC_NO
+	BPL SS_DONE
 	LDX #0
 	LDY #$D4
 	JSR CHANNEL
-	STA ARM_MODE
+	STA AT_D400
+	LDA #$42
+	JSR SS_ADDRESS
+	JSR OC_ASK
+	ROL AT_D420
+	RTS
+
+; Carry set: an ARM2SID answers at $D400 with one channel and at SECOND_AT with
+; the other. The maker's tool tells them apart like this (test_lr).
+OTHER_CHANNEL
+	LDA SECOND
+	CMP #$42
+	BNE OC_ASK
+	LDA AT_D420
+	LSR
+	RTS
+OC_ASK	LDA AT_D400
 	BEQ OC_NO
 	LDX SECOND_AT
 	LDY SECOND_AT + 1
 	JSR CHANNEL
 	BEQ OC_NO
-	CMP ARM_MODE
+	CMP AT_D400
 	BEQ OC_NO			; the same one seen twice
 	SEC
 	RTS
@@ -333,6 +351,8 @@ SECOND_AT	.word 0
 REMAPPED	.byte 0
 SPARE		.byte 0
 CHANNEL_IS	.byte 0
+AT_D400		.byte 0
+AT_D420		.byte 0
 ST_SEEN		.byte 0
 ARM_MODE	.byte 0			; 0 = SID, 1 = FM, 2 = both, + 4 = NTSC
 ARM_MONO	.byte 0

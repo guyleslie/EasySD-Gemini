@@ -13,9 +13,12 @@ const labels = readFileSync(new URL('symbol/wavplugin.txt', root), 'utf8');
 const ws = Object.fromEntries([...labels.matchAll(/^(\w+)\s*=\s*(\$[a-f0-9]+|\d+)\s*$/gmi)]
   .map(([, name, v]) => [name, Number(v.replace('$', '0x'))]));
 
-function play(data, { key = null, joystick = 0xff, stop = false, mode = ws.PLAYTYPE_SID8_8580 } = {}) {
+function play(data, { restore = false, key = null, joystick = 0xff, stop = false, mode = ws.PLAYTYPE_SID8_8580 } = {}) {
   const kernal = Buffer.alloc(8192);
   kernal.writeUInt16LE(0x0200, 0x1ffc);
+  // $FFFA -> SEI, JMP ($0318), as the real one.
+  kernal.set([0x78, 0x6c, 0x18, 3], 0x1e43);
+  kernal.writeUInt16LE(0xfe43, 0x1ffa);
   const cart = Buffer.alloc(65536);
   for (let b = 0; b < 256; b++) cart[0x100 * b + 0xab] = b;
   let edges = 0, reads = 0, lastEdge = 0, firstRead = Infinity;
@@ -63,6 +66,9 @@ function play(data, { key = null, joystick = 0xff, stop = false, mode = ws.PLAYT
   const deadline = 10000 + data.length * 90;
   while (c.cpu.PC !== done || c.cpu.state !== DECODE) {
     if (c.cycle > deadline) assert.fail('Timed out waiting for end of playback');
+    if (restore && edges && c.cycle % 1009 < 20) c.restoreDown = true;
+    else c.restoreDown = false;
+    c.lines();
     c.tick();
   }
   if (!data.length) return assert.equal(edges, 0);
@@ -113,6 +119,10 @@ test('SID modes: a held exit key, the joystick and other keys do not stop playba
   for (const key of [[0, 1], [7, 4], [7, 7]]) play(samples, { key, stop: true });
   for (const key of [[0, 4], [7, 1], [3, 7]]) play(samples, { key });
   play(samples, { joystick: 0x6d });
+});
+
+test('RESTORE does not disturb playback', () => {
+  play(Buffer.from(Array.from({ length: 1024 }, (_, i) => i * 127 & 255)), { restore: true });
 });
 
 // ARMSID_FOR_WAV, then ARMSID_BACK, on an ARM2SID with these settings.

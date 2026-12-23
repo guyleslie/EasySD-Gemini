@@ -238,11 +238,11 @@ NOTYET
 	JSR COUNT
 	JSR SHOWTIME
 +	JSR KEYS
-	CPX LASTKEY
-	BEQ PLAYLOOP
+	LDA LASTKEY
 	STX LASTKEY
+	BNE PLAYLOOP			; the last one has to go up first
 	DEX
-	BMI PLAYLOOP			; released
+	BMI PLAYLOOP			; none
 	BEQ LEAVE
 	LDA SONG
 	DEX
@@ -362,7 +362,8 @@ R_SECONDS_AT = * - 2
 	RTS
 
 ; The key that is down, straight from the CIA1 matrix. Out: X = 0 none,
-; 1 RUN/STOP, SPACE or RETURN, 2 "." or "+", 3 "," or "-".
+; 1 RUN/STOP, SPACE or RETURN, 2 ".", "+" or cursor right, 3 ",", "-" or cursor
+; left, which is SHIFT and the same key.
 KEYS	LDA #0
 	STA $DC03
 	LDA #$FF
@@ -370,6 +371,10 @@ KEYS	LDA #0
 	STA $DC00			; no row: what joystick 1 holds down
 	LDA $DC01
 	STA JOYSTICK
+	LDY #$FF			; every row at once: mostly no key is down
+	LDA #0
+	JSR ROW
+	BEQ K_NONE
 	LDX #1
 	LDY #%00000010			; row 0: RETURN
 	LDA #%11111110
@@ -389,7 +394,21 @@ KEYS	LDA #0
 	LDA #%11011111
 	JSR ROW
 	BNE +
-	LDX #0
+	LDY #%00000100			; row 0: cursor right
+	LDA #%11111110
+	JSR ROW
+	BEQ K_NONE
+	LDY #%10000000			; row 1: left SHIFT
+	LDA #%11111101
+	JSR ROW
+	BNE +
+	LDY #%00010000			; row 6: right SHIFT
+	LDA #%10111111
+	JSR ROW
+	BNE +
+	DEX
+	RTS
+K_NONE	LDX #0
 +	RTS
 
 ROW	STA $DC00

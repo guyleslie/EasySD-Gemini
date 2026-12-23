@@ -64,6 +64,7 @@ OFF_SCREEN	= SCREENRAM + 1000	; the 24 bytes nobody sees
 	BCS FAILED
 	JSR DETECT_SID			; display and interrupts are off
 	JSR DETECT_MACHINE
+	JSR ASK_CHANNELS
 	JSR PROT_VideoStream
 	BCC STREAMING
 FAILED	JSR PROT_ExitToMenu		; the session is still open
@@ -78,9 +79,11 @@ STREAMING
 	JSR PARSE
 	JSR SECOND_SID
 	BCS AGAIN
-	JSR MATCH_MODELS
 	JSR FINDROOM
-	JSR DRAW
+	LDA BASE
+	BEQ +				; nothing will play: leave the chip as it is
+	JSR MATCH_MODELS
++	JSR DRAW
 	LDA BASE
 	BEQ NOROOM
 	JSR BUILD
@@ -96,7 +99,8 @@ STREAMING
 	JMP MOVER
 
 ; The file once more from its start: the firmware has left the stream.
-AGAIN	JSR PROT_StartTalking
+AGAIN	JSR ASK_CHANNELS
+RESTART	JSR PROT_StartTalking
 	LDA #0
 	STA ZP_IRQ_API_SEEK_LO
 	STA ZP_IRQ_API_SEEK_HI
@@ -160,30 +164,6 @@ DETECT_MACHINE
 	RTS				; MACHINE is 0
 +	INC MACHINE
 	RTS
-
-; Interrupts are off, but RESTORE pulls /NMI. A CIA2 interrupt nobody reads
-; keeps the line low, so no more edges come. Its mask goes off again: a tune
-; that reads $DD0D must not get the next one.
-BLOCK_RESTORE
-	LDA #<NMIDONE
-	STA SOFTNMIVECTOR
-	LDA #>NMIDONE
-	STA SOFTNMIVECTOR + 1
-	LDA #0
-	STA $DD05
-	LDA #16
-	STA $DD04
-	LDA #$81
-	STA $DD0D
-	LDA #$19			; one shot
-	STA $DD0E
-	LDX #20
--	DEX
-	BNE -
-	LDA #$7F
-	STA $DD0D
-	RTS
-NMIDONE	RTI
 
 ; LOAD, DATAAT, END, INIT, FLAGS and SONG from the header, in our byte order.
 PARSE	LDA HEADER + 7
@@ -831,6 +811,7 @@ STR_ARMSID	.null "ARMSID "
 ARMSID_LENGTH	= * - STR_ARMSID - 1
 
 .include "../Common/Screen.s"
+.include "../Common/Restore.s"
 .include "../Common/SidDetect.s"
 .include "../Common/ArmsidSet.s"
 .include "SecondSid.s"

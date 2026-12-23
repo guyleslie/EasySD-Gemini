@@ -51,6 +51,7 @@ MENU_START
 	LDX #$FB
 	TXS
 	JSR PROT_DisableInterrupts
+	JSR PROT_IgnoreRestore
 	; Everything is drawn with the display off and shown when it is
 	; finished. The launcher has just turned the display on.
 	JSR PROT_HideDisplay

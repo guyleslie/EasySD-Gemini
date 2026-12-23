@@ -248,7 +248,7 @@ INIT
 	STA $D020
 	STA $D021			; 00 pixels: black
 	JSR PROT_DisableInterrupts
-	RTS
+	JMP PROT_IgnoreRestore
 
 ; Clear the three bitmaps, give every cell the picture's greys and show the
 ; blank bitmap 2 until the first picture.
@@ -367,10 +367,6 @@ START_IRQ
 	STA $0314
 	LDA #>IRQ_HANDLER
 	STA $0315
-	LDA #<NMI_HANDLER
-	STA $0318
-	LDA #>NMI_HANDLER
-	STA $0319
 	#EXITKEY_INIT EXITKEY_WORK
 	LDA #$00
 	STA QUEUED
@@ -432,10 +428,6 @@ IRQ_HANDLER
 	STA ACC
 IRQ_END
 	JMP $EA81
-
-; RESTORE: ignore.
-NMI_HANDLER
-	RTI
 
 ; $DD00 bits for VIC banks 0, 1 and 2.
 BANKBITS

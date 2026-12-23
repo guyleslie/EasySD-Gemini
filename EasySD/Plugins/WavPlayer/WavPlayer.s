@@ -322,6 +322,9 @@ PlayDigimax:
 ; ============================================================
 SETUPMUSICTRANSFER:
         SEI
+        ; During playback the KERNAL is off and /NMI would go through $FFFA in
+        ; the RAM, which nobody has set.
+        JSR BLOCK_RESTORE
         #SETBANK PP_CONFIG_RAM_ON_ROM
 
         LDA PLAYTYPE
@@ -489,6 +492,7 @@ S8_COPYARM2SID:
 .include "../Common/ArmsidSet.s"
 .include "ArmsidWav.s"
 .include "../Common/Screen.s"
+.include "../Common/Restore.s"
 
 ; ============================================================
 ; ShowModeSelector — playback mode selection menu

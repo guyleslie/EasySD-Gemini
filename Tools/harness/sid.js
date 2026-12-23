@@ -87,7 +87,7 @@ export class SidMachine {
     ram[ss.SID_ARMSID] = arm2 ? 0x80 : 0;
     ram.write((arm2 ? 'ARMSID ' : '') + '6581\0', ss.STR_FOUND_MODEL, 'latin1');  // DETECT_SID
     c.io[0x11] = 0x0b;
-    ram.set([0x78, 0x20, ss.INITSCREEN & 255, ss.INITSCREEN >> 8, 0x4c, ss.STREAMING & 255, ss.STREAMING >> 8], 0x200);
+    ram.set([0x78, 0x20, ss.INITSCREEN & 255, ss.INITSCREEN >> 8, 0x20, ss.ASK_CHANNELS & 255, ss.ASK_CHANNELS >> 8, 0x4c, ss.STREAMING & 255, ss.STREAMING >> 8], 0x200);
   }
 
   // Runs `cycles`, or until stop(pc) at an instruction start.
@@ -101,8 +101,8 @@ export class SidMachine {
       // The stream again after the ARM2SID was set up: the file from its start.
       // From MOVER on the tune may lie over the plugin.
       if (c.cpu.state === DECODE && c.cpu.PC === ss.MOVER) this.moved = true;
-      if (c.cpu.state === DECODE && c.cpu.PC === ss.AGAIN && !this.moved) {
-        if (c.exrom) throw Error('AGAIN while the stream still runs');
+      if (c.cpu.state === DECODE && c.cpu.PC === ss.RESTART && !this.moved) {
+        if (c.exrom) throw Error('RESTART while the stream still runs');
         this.again = true;
         this.sent = this.left = 0;
         c.exrom = true;

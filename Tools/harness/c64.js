@@ -11,7 +11,7 @@ import { Sfotty } from '@sfotty-pie/sfotty';
 //    is high, so a stalled $DFxx read does not strobe /IO2 again; writes
 //    complete regardless;
 //  - SID and CIA2 port B (DigiMax DAC) writes are recorded with their cycle.
-// One keyboard contact at a time. No sprites, CIA TOD, serial port, audio or disk drive.
+// No sprites, CIA TOD, serial port, audio or disk drive.
 // Timer pipeline and delayed IRQ based on Wolfgang Lorenz's CIA6526 model
 // https://ist.uwaterloo.ca/~schepers/MJK/cia6526.html
 export const LINE = 63, LINES = 312;
@@ -189,7 +189,8 @@ export class C64 {
     this.page = 0;
     this.exrom = false;
     this.cartNmi = false;   // the cartridge's /NMI, driven by the AVR
-    this.key = null;        // one closed CIA1 matrix contact, [PA bit, PB bit]
+    this.key = null;        // one closed CIA1 matrix contact, [PA bit, PB bit], or a list of them
+    this.restoreDown = false;
     this.badlines = true;
     this.sid = [];          // [cycle, register, value] for every SID write
     // OSC3 ($D41B) for the WAV player's SID test: voice 3's sawtooth, counted
@@ -226,10 +227,19 @@ export class C64 {
     this.lines();
   }
 
+  // The RESTORE key: its one-shot pulls /NMI for a moment.
+  restore() {
+    this.restoreDown = true;
+    this.lines();
+    for (let i = 0; i < 20; i++) this.tick();
+    this.restoreDown = false;
+    this.lines();
+  }
+
   // Wired-OR /IRQ and /NMI.
   lines() {
     this.cpu.IRQ = this.cia1.irq || (this.vicIrq & this.vicMask & 15) !== 0;
-    this.cpu.NMI = this.cartNmi || this.cia2.irq;
+    this.cpu.NMI = this.cartNmi || this.cia2.irq || this.restoreDown;
   }
 
   get raster() { return Math.floor(this.cycle / LINE) % LINES; }
@@ -350,7 +360,8 @@ export class C64 {
           // A closed contact also works in the reverse scan direction.
           const other = port ^ 1;
           const low = this.io[other + 2] & ~this.io[other];
-          if (low & (1 << this.key[reg ^ 1])) pins &= ~(1 << this.key[reg]);
+          for (const contact of Array.isArray(this.key[0]) ? this.key : [this.key])
+            if (low & (1 << contact[reg ^ 1])) pins &= ~(1 << contact[reg]);
         }
         return pins;
       }
