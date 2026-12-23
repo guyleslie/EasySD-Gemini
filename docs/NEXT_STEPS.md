@@ -67,18 +67,24 @@ init turned on stayed on: a play routine with `CLI` then ran into it, and a tune
 first song's number is on the screen while the tune still loads, and a header text
 ends at its first 0. `PRINT` keeps its parameters inline.
 
-**WAV player: ARMSID setup and new selector (2026-12-22, PC-tested only).** The
-ARM2SID line now sets the chip up as its table was measured (`ArmsidWav.s`): 8580
-emulation and Digifix 0% by software. A key or the end of the file sets both back, SEL
-does not, and nothing is saved in the chip. The selector starts on that line on every
-ARMSID, also one a SID tune left on 6581. The Digifix commands come from the maker's
-`ARMSID_test.ino` and have never run on a real chip; one that does not answer them as
-that tool expects is left alone. The mode selector has the menu's frame and colours. The
-screen and chip routines both players use are in `EasySD/Plugins/Common/` (`Screen.s`,
-`ArmsidSet.s`). The playback IRQ and the API version did not change.
+**WAV player: ARMSID setup and new selector (2026-12-22).** The mode selector has the
+menu's frame and colours and starts on the ARM2SID line on every ARMSID. The screen and
+chip routines both players use are in `EasySD/Plugins/Common/` (`Screen.s`,
+`ArmsidSet.s`). The first version also set Digifix to 0% by software before playing.
 
-To check on the board: with the ARM2SID set to 6581, `FOREVER SID.WAV` must sound as
-clean as on 8580, and the SID player must name 6581 again after SPACE.
+**On the C64 the same evening:** `01 JINGLE BELLS.WAV` was noisy from the start and
+nothing but noise after a few seconds, when the music gets loud, unlike before. The
+playback code had not changed, only the setup in front of it. The cause is not proven;
+the Digifix commands, never run on a real chip before, are the suspects and are gone. A chip
+on 8580 gets no command at all now, as before. One on 6581 is still set to 8580 and back. To
+check: the same file must sound as it used to.
+
+**The second SID was reported as not recognized (2026-12-22),** on an ARM2SID with
+its other channel at `$D420` that works with other players. The OSC3 test may fail on the real
+chip, and a map that was right already then counted as "nothing to change", so not
+found. `SecondSid.s` now asks the chip first which channel answers at the address, as the
+maker's `test_lr()` does. A tune for one SID shows `SID 2  $D420 not used by this
+tune` if the other channel is there. PC-tested only.
 
 ### PC verification of API v2
 
@@ -542,12 +548,12 @@ detected 8580, the five selector lines, the SID setup and all 68,536
 `$D418` values at 90-cycle intervals across a 16-bit rollover, with 511
 extra SPI wait bytes before each SD read. `return-dir` checks 500 values
 from the 6581 table, 100 from the 8580 table picked by hand on a 6581, and
-100 from the ARM2SID table on an ARM2SID set to 6581 with Digifix by its pin,
+100 from the ARM2SID table on an ARM2SID set to 6581,
 left with RETURN, after which the chip must have its settings back.
 `path-limits` plays SID 4-BIT; `wav-digimax` reaches DIGIMAX with UP.
 `wav.test.js` runs the IRQ alone for every SID mode's table, the sample
-count, the mute and the exit keys, and the ARMSID setup for every model and
-Digifix setting, and on a chip without Digifix.
+count, the mute and the exit keys, and the ARMSID setup for
+every model.
 
 Hardware (2026-12-20, reported by the user): the ARM2SID is detected. As
 expected from the PC tests, the selector shows

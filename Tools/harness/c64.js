@@ -115,8 +115,8 @@ class CIA {
 // counts from 0.9 s after it was saved.
 export class Arm2Sid {
   constructor({ map = [1, 1, 1, 1, 0, 0, 0, 0], mode = 0, mono = 0, socket = 0, a5 = true, a8 = true, io = false, models = ['6', '6'],
-    digifix = { software: false, value: 0 } } = {}) {
-    Object.assign(this, { map: [...map], mode, mono, socket, a5, a8, io, answer: [0, 0], saves: [], commands: [], models: [...models], open: [false, false], digifix: digifix && { ...digifix } });
+    digifix = { software: false, value: 0 }, osc3 = true } = {}) {
+    Object.assign(this, { osc3, map: [...map], mode, mono, socket, a5, a8, io, answer: [0, 0], saves: [], commands: [], models: [...models], open: [false, false], digifix: digifix && { ...digifix } });
     this.next = { map: [...map], mode, mono, socket };
     this.ready = Infinity;
   }
@@ -148,6 +148,8 @@ export class Arm2Sid {
     const model = this.models[sid];
     if (text === 'FI') this.answer = [(model === '7' ? '6' : model).charCodeAt(0), 0x35];
     if (text === 'GI') this.answer = [model.charCodeAt(0), 0];
+    // Which channel it is; the first SID is the one at $D400, left or right.
+    if (text === 'II') this.answer = [2, (this.map[0] === 1) === (sid === 0) ? 0x4c : 0x52];
   }
 
   command(text, cycle) {
@@ -332,7 +334,7 @@ export class C64 {
       if (sid > 0) {
         const { regs, start } = this.others[sid - 1];
         if (this.arm2?.open[sid] && ((addr & 31) === 0x1b || (addr & 31) === 0x1c)) return this.arm2.answer[(addr & 31) - 0x1b];
-        return (addr & 31) === 0x1b ? this.osc3(regs, start) : 0;
+        return (addr & 31) === 0x1b && this.arm2?.osc3 !== false ? this.osc3(regs, start) : 0;
       }
     }
     if (addr < 0xd800 && this.armsidOpen && (addr & 31) === 0x1b) return this.arm2 ? this.arm2.answer[0] : 0x4e;

@@ -124,6 +124,7 @@ function setUp(options) {
   c.armsid = true;
   c.ram.set([0x2f, 0x37]);
   c.ram.set(prg.subarray(2), prg.readUInt16LE(0));
+  c.ram[ws.SID_MODEL] = Number(options.models[0] === '8');  // DETECT_SID
   const call = to => [0x20, to & 255, to >> 8];
   c.ram.set([0x78, ...call(ws.ARMSID_FOR_WAV), 0xea, ...call(ws.ARMSID_BACK), 0x4c, 8, 2], 0x200);
   const until = pc => {
@@ -134,23 +135,14 @@ function setUp(options) {
   return { played: until(0x204), after: until(0x208), arm2 };
 }
 
-test('an ARMSID is set as the table was measured, and back', () => {
+test('an ARMSID is set to 8580 and back, one on 8580 is not touched', () => {
   for (const model of ['6', '7', '8']) {
-    for (const software of [false, true]) {
-      for (let value = -4; value <= 4; value++) {
-        const digifix = { software, value };
-        const { played, after, arm2 } = setUp({ models: [model, '6'], digifix });
-        assert.deepEqual(played, { model: '8', digifix: { software: true, value: 0 } });
-        assert.deepEqual(after, { model, digifix });
-        assert.deepEqual([arm2.models[1], arm2.saves], ['6', []]);
-        if (model === '8' && software && !value) assert.ok(arm2.commands.every(c => c[1] === 'I'), 'nothing to change');
-      }
-    }
+    const digifix = { software: false, value: -2 };
+    const { played, after, arm2 } = setUp({ models: [model, '6'], digifix });
+    assert.deepEqual(played, { model: '8', digifix });
+    assert.deepEqual(after, { model, digifix });
+    assert.deepEqual([arm2.models[1], arm2.saves], ['6', []]);
+    if (model === '8') assert.deepEqual(arm2.commands, []);
+    assert.ok(!arm2.commands.some(c => c[1] === 'A' || c === 'dI'), 'Digifix is the owner\'s');
   }
-});
-
-test('an ARMSID without Digifix gets the model alone', () => {
-  const { played, after, arm2 } = setUp({ models: ['6', '6'], digifix: null });
-  assert.deepEqual([played.model, after.model], ['8', '6']);
-  assert.ok(!arm2.commands.some(c => c[1] === 'A'));
 });

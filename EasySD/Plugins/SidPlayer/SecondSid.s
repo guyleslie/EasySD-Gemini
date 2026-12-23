@@ -1,7 +1,8 @@
 ; SecondSid.s - the second SID of a tune written for two.
 ;
 ; Such a tune writes to its second SID at a fixed address, which the header
-; gives. SECOND_SID looks whether an independent SID answers there. If none
+; gives. SECOND_SID looks whether an independent SID answers there: an ARM2SID
+; says itself which of its channels it is, any other SID is tried out. If none
 ; does and the machine has an ARM2SID, that chip is told to put its other
 ; channel at the address. Whether it can depends on the wires it was fitted
 ; with (A5 for $D420, A8 for $D500, IO for $DE00).
@@ -12,8 +13,9 @@
 ; and $D41C. The new map is saved to the chip's RAM only, so the owner's own
 ; settings are back after the next power-up.
 
-; Out: SECOND = the middle digits of the second SID's address, 0 = the tune
-; has none. SECOND_FOUND = 1: it answers. Carry set: the ARM2SID was set up
+; Out: SECOND = the middle digits of the second SID's address, 0 = none.
+; SECOND_FOUND = 1: it answers. SPARE = 1: the tune has none, but the ARM2SID's
+; other channel is at $D420, the usual place. Carry set: the ARM2SID was set up
 ; anew, which took so long that the stream is over; start it again.
 SECOND_SID
 	LDA #0
@@ -21,27 +23,18 @@ SECOND_SID
 	STA SECOND_FOUND
 	LDA HEADER + 5
 	CMP #3
-	BCC SS_DONE
+	BCC SS_SPARE
 	LDA HEADER + $7A
 	JSR SIDADDRESS
 	STA SECOND
-	BEQ SS_DONE
+	BEQ SS_SPARE
 	CMP #$F0			; $DFxx is the cartridge's own I/O
 	BCS SS_DONE
-	ASL
-	ASL
-	ASL
-	ASL
-	STA SECOND_AT
-	LDA SECOND
-	LSR
-	LSR
-	LSR
-	LSR
-	ORA #$D0
-	STA SECOND_AT + 1
+	JSR SS_ADDRESS
+	JSR OTHER_CHANNEL
+	BCS +
 	JSR SECOND_TEST
-	ROL SECOND_FOUND
++	ROL SECOND_FOUND
 	BNE SS_DONE
 	BIT SID_ARMSID
 	BPL SS_DONE
@@ -49,7 +42,79 @@ SECOND_SID
 	BNE SS_DONE
 	INC REMAPPED
 	JMP ARM2_MAP
+SS_SPARE
+	LDA #$42
+	JSR SS_ADDRESS
+	JSR OTHER_CHANNEL
+	BCC SS_DONE
+	INC SPARE
+	LDA #$42
+	STA SECOND
 SS_DONE	CLC
+	RTS
+
+; SECOND_AT from the middle digits A.
+SS_ADDRESS
+	PHA
+	ASL
+	ASL
+	ASL
+	ASL
+	STA SECOND_AT
+	PLA
+	LSR
+	LSR
+	LSR
+	LSR
+	ORA #$D0
+	STA SECOND_AT + 1
+	RTS
+
+; Carry set: an ARM2SID answers at $D400 with one channel and at SECOND_AT with
+; the other. The maker's tool tells them apart like this (test_lr).
+OTHER_CHANNEL
+	BIT SID_ARMSID
+	BPL OC_NO
+	LDX #0
+	LDY #$D4
+	JSR CHANNEL
+	STA ARM_MODE
+	BEQ OC_NO
+	LDX SECOND_AT
+	LDY SECOND_AT + 1
+	JSR CHANNEL
+	BEQ OC_NO
+	CMP ARM_MODE
+	BEQ OC_NO			; the same one seen twice
+	SEC
+	RTS
+OC_NO	CLC
+	RTS
+
+; Out: A = "L" or "R", the channel of the ARM2SID at X (low), Y (high), and
+; Z clear; 0 and Z set if none answers there.
+CHANNEL	STX $FB
+	STY $FC
+	LDA #0
+	STA CHANNEL_IS
+	JSR MA_OPEN
+	BNE CH_CLOSE
+	LDA #"I"
+	TAX
+	JSR MA_ASK
+	CMP #2				; an ARMSID says something else
+	BNE CH_CLOSE
+	INY				; $1C
+	LDA ($FB),Y
+	CMP #"L"
+	BEQ +
+	CMP #"R"
+	BNE CH_CLOSE
++	STA CHANNEL_IS
+CH_CLOSE
+	LDA #0
+	JSR MA_SWITCH
+	LDA CHANNEL_IS
 	RTS
 
 ; A as the header has it, 0 if it is no address a SID can have: even,
@@ -266,6 +331,8 @@ SECOND		.byte 0
 SECOND_FOUND	.byte 0
 SECOND_AT	.word 0
 REMAPPED	.byte 0
+SPARE		.byte 0
+CHANNEL_IS	.byte 0
 ST_SEEN		.byte 0
 ARM_MODE	.byte 0			; 0 = SID, 1 = FM, 2 = both, + 4 = NTSC
 ARM_MONO	.byte 0

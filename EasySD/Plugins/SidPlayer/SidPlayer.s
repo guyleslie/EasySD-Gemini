@@ -644,6 +644,10 @@ DR_SID	#PRINT STR_SID, ROW_SID, LEFT_AT, DARK
 	BCC +
 	#PRINT STR_BUS, ROW_SECOND, VALUE_AT + 6, WHITE
 	JMP DR_THIRD
++	LDA SPARE
+	BEQ +
+	#PRINT STR_SPARE, ROW_SECOND, VALUE_AT + 6, DARK
+	RTS
 +	LDA SECOND_FOUND
 	BNE +
 	#PRINT STR_MISSING, ROW_SECOND, VALUE_AT + 6, WHITE
@@ -805,6 +809,7 @@ STR_THIRD	.null "SID 3"
 STR_ADDRESS	.null "$D  0"
 STR_PLAYS	.null "plays"
 STR_MISSING	.null "not in this C64"
+STR_SPARE	.null "not used by this tune"
 STR_BUS		.null "used by EasySD"
 STR_OTHERSID	.null "Made for the other SID model"
 STR_NOROOM	.null "No free memory for the player"

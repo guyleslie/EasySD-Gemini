@@ -269,6 +269,12 @@ test('an ARM2SID that has it there already, or cannot, is left alone', () => {
   let arm2 = new Arm2Sid({ map: [1, 2, 1, 2, 0, 0, 0, 0] });
   assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 plays');
   assert.deepEqual(arm2.saves, []);
+  // It is asked, not tried out: the other channel's OSC3 does not matter.
+  arm2 = new Arm2Sid({ map: [2, 1, 2, 1, 0, 0, 0, 0], osc3: false });
+  assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 plays');
+  assert.deepEqual([arm2.saves, arm2.open], [[], [false, false]]);
+  arm2 = new Arm2Sid({ osc3: false });
+  assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 plays', 'put there, then asked');
   // $D440 looks like $D400 to the chip.
   arm2 = new Arm2Sid();
   assert.equal(dual(0x44, { arm2 }).text(18), '  SID 2  $D440 not in this C64');
@@ -278,8 +284,11 @@ test('an ARM2SID that has it there already, or cannot, is left alone', () => {
   assert.equal(dual(0x42, { arm2 }).text(18), '  SID 2  $D420 not in this C64');
   assert.deepEqual(arm2.saves, [0xc0]);
   arm2 = new Arm2Sid();
-  dual(0, { arm2 }, { flags: 4 });
-  assert.deepEqual(arm2.commands, [], 'a tune for one SID of any model changes nothing');
+  assert.equal(dual(0, { arm2 }, { flags: 4 }).text(18), '');
+  assert.ok(arm2.commands.every(c => c === 'II'), 'a tune for one SID of any model changes nothing');
+  arm2 = new Arm2Sid({ map: [1, 2, 1, 2, 0, 0, 0, 0] });
+  assert.equal(dual(0, { arm2 }, { flags: 4 }).text(18), '  SID 2  $D420 not used by this tune');
+  assert.ok(arm2.commands.every(c => c === 'II'));
 });
 
 test('an ARMSID is set to the model of the tune, and back on leaving', () => {

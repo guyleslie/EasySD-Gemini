@@ -1320,8 +1320,8 @@ function simulate(scenario, power, expectLoader = false) {
       assert.equal(manual.length, 100, 'Playback stopped after ' + manual.length + ' samples');
       manual.forEach(([, , value], i) => assert.equal(value, dac8580(sound[i]), 'SID 8-BIT 8580 sample ' + i));
       pluginBack('SPACE during SOUND.WAV playback', () => tapKey(7, 4));
-      // An ARM2SID set to 6581, Digifix by its pin: 8580 and 0% by software while
-      // the ARM2SID line plays, with the table measured that way.
+      // An ARM2SID set to 6581: 8580 while the ARM2SID line plays, with the
+      // table measured that way. Digifix stays the owner's.
       const arm2 = board.c64.arm2 = new Arm2Sid({ models: ['6', '6'], digifix: { software: false, value: -2 } });
       board.c64.armsid = true;
       launch('SOUND.WAV', () => at(ws.MSSEL_LOOP));
@@ -1329,7 +1329,7 @@ function simulate(scenario, power, expectLoader = false) {
       assert.deepEqual(arm2.models, ['6', '6'], 'Set before the mode was chosen');
       key(13);
       assert.ok(board.run(2000, () => at(ws.PLAYING)), 'ARMSID playback loop never ran');
-      assert.deepEqual([arm2.models[0], arm2.digifix], ['8', { software: true, value: 0 }]);
+      assert.deepEqual([arm2.models[0], arm2.digifix], ['8', { software: false, value: -2 }]);
       const fromArmsid = board.c64.sid.length;
       board.run(50);
       const armsid = board.c64.sid.slice(fromArmsid).filter(w => w[1] === 0x18).slice(0, 100);

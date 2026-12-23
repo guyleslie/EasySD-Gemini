@@ -19,15 +19,7 @@ MATCH	STA MA_MODEL
 	BEQ +
 	CMP #2
 	BNE MA_NO
-+	LDA #0
-	JSR MA_SWITCH
-	LDA #"D"
-	LDX #"I"
-	JSR MA_SEND
-	LDA #"S"
-	JSR MA_SWITCH
-	JSR MA_ANSWER
-	CMP #"N"
++	JSR MA_OPEN
 	BNE MA_CLOSE			; another make
 	LDA #"F"
 	LDX #"I"
@@ -61,7 +53,22 @@ MA_NO	LDA #0
 	CLC
 	RTS
 
-; $1D: 0 closes the configuration, "S" after "D", "I" opens it.
+; Open the configuration of the chip at ($FB): "D", "I", "S" to $1F, $1E, $1D,
+; once each as the tool does. Z set: it answers.
+MA_OPEN	LDA #0
+	JSR MA_SWITCH
+	LDA #"D"
+	LDX #"I"
+	JSR MA_SEND
+	LDA #"S"
+	DEY				; $1D
+	STA ($FB),Y
+	JSR ARMSID_WAIT
+	JSR MA_ANSWER
+	CMP #"N"
+	RTS
+
+; A = 0 to $1D closes it.
 MA_SWITCH
 	LDY #$1D
 	STA ($FB),Y
